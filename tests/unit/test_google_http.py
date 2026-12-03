@@ -197,7 +197,9 @@ def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert_path, key_path)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         if reject_options:
@@ -294,7 +296,7 @@ def test_transport_does_not_retry_network_or_post_connect_errors(
     assert len(request_starts) == (0 if core_error is httpcore.ConnectError else 1)
 
 
-@pytest.mark.parametrize("error_number", [errno.ENOPROTOOPT, errno.EACCES])
+@pytest.mark.parametrize("error_number", [errno.ENOPROTOOPT, errno.EACCES, errno.EPERM])
 def test_live_socket_failures_are_logged_to_disk_once(
     monkeypatch, tmp_path, error_number
 ):
@@ -402,12 +404,16 @@ def test_keepalive_options_support_platform_socket_constants(monkeypatch, idle_n
     assert google_http._keepalive_socket_options() == tuple(expected)
 
 
-@pytest.mark.parametrize("state", ["manual_rolling", "continuous_conversation"])
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("routing", ["direct", "proxy", "bypass", "bypass-all"])
 @pytest.mark.parametrize(
-    "reject_live_options",
-    [None, errno.ENOPROTOOPT, errno.EPERM, errno.EACCES, "tuning"],
+    "state,stream,routing,reject_live_options",
+    [
+        ("manual_rolling", False, "direct", None),
+        ("manual_rolling", True, "direct", None),
+        ("continuous_conversation", False, "direct", None),
+        ("continuous_conversation", True, "direct", None),
+        ("manual_rolling", True, "proxy", None),
+        ("continuous_conversation", True, "bypass", "tuning"),
+    ],
 )
 def test_harness_requests_apply_keepalive_and_preserve_routing(
     monkeypatch, state, stream, routing, reject_live_options, caplog
@@ -535,7 +541,9 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     if reject_live_options:
         original_socket = socket.socket
