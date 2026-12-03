@@ -33,6 +33,25 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+def test_live_settings_log_socket_family_and_applied_values(monkeypatch, caplog):
+    class ConnectedSocket:
+        family = socket.AF_INET6
+
+        def setsockopt(self, *_args):
+            pass
+
+    stream = SimpleNamespace(get_extra_info=lambda _name: ConnectedSocket())
+    monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", lambda *_args: stream)
+    options = google_http._keepalive_socket_options()
+    with caplog.at_level(logging.INFO, logger=google_http.__name__):
+        google_http._KeepaliveBackend().connect_tcp(
+            "test.invalid", 443, socket_options=options
+        )
+    assert f"family={socket.AF_INET6}" in caplog.text
+    for option in options:
+        assert repr(option) in caplog.text
+
+
 def test_connected_ipv6_socket_tries_settings_rejected_by_ipv4(monkeypatch):
     sockets = []
     options = google_http._keepalive_socket_options()
@@ -285,27 +304,32 @@ def test_live_socket_failures_are_logged_to_disk_once(
         def setsockopt(self, *_args):
             raise OSError(error_number, "Unavailable")
 
-    stream = SimpleNamespace(get_extra_info=lambda _name: ConnectedSocket())
+    sock = ConnectedSocket()
+    stream = SimpleNamespace(get_extra_info=lambda _name: sock)
     monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", lambda *_args: stream)
     path = tmp_path / "logs.log"
     handler = logging.FileHandler(path)
     google_http.logger.addHandler(handler)
     try:
         backend = google_http._KeepaliveBackend()
-        for _ in range(2):
-            assert (
-                backend.connect_tcp(
-                    "test.invalid",
-                    443,
-                    socket_options=google_http._keepalive_socket_options(),
+        for family in (socket.AF_INET, socket.AF_INET6):
+            sock.family = family
+            for _ in range(2):
+                assert (
+                    backend.connect_tcp(
+                        "test.invalid",
+                        443,
+                        socket_options=google_http._keepalive_socket_options(),
+                    )
+                    is stream
                 )
-                is stream
-            )
     finally:
         google_http.logger.removeHandler(handler)
         handler.close()
     logged = path.read_text()
-    assert logged.count(f"errno={error_number}") == 1
+    assert logged.count(f"errno={error_number}") == 2
+    for family in (socket.AF_INET, socket.AF_INET6):
+        assert f"family={family}" in logged
     assert f"option={(socket.SOL_SOCKET, socket.SO_KEEPALIVE)}" in logged
 
 
@@ -405,36 +429,47 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
     use_proxy = routing == "proxy"
-    accepted_options = google_http._keepalive_socket_options()
-    if not accepted_options:
+    candidate_options = google_http._keepalive_socket_options()
+    if not candidate_options:
         pytest.skip("TCP keepalive is unavailable on this platform")
     rejected_option = (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
     if reject_live_options == "tuning":
-        if len(accepted_options) < 2:
+        if len(candidate_options) < 2:
             pytest.skip("No optional tuning settings supported on this platform")
-        rejected_option = accepted_options[1][:2]
+        rejected_option = candidate_options[1][:2]
+    # Establish expected support independently of the transport under test,
+    # using the same address family and a connected local socket.
+    supported_options = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        with socket.create_connection(listener.getsockname()) as probe:
+            peer, _ = listener.accept()
+            with peer:
+                for level, option, value in candidate_options:
+                    try:
+                        probe.setsockopt(level, option, value)
+                        supported_options[(level, option)] = probe.getsockopt(
+                            level, option
+                        )
+                    except OSError:
+                        pass
+    if (socket.SOL_SOCKET, socket.SO_KEEPALIVE) not in supported_options:
+        pytest.skip("The OS does not support TCP keepalive on this socket")
     connect = sync_backend.SyncBackend.connect_tcp
     tuned_connect = google_http._KeepaliveBackend.connect_tcp
     sockets = []
     requests = []
-    applied_by_family = {}
-    log_settings = google_http._log_live_settings
-
-    def capture_applied_settings(family, applied):
-        applied_by_family[family] = set(applied)
-        log_settings(family, applied)
-
-    monkeypatch.setattr(google_http, "_log_live_settings", capture_applied_settings)
 
     def record_socket(connection):
         sock = connection.get_extra_info("socket")
         settings = {}
-        for level, option, _ in accepted_options:
+        for level, option, _ in candidate_options:
             try:
                 settings[(level, option)] = sock.getsockopt(level, option)
             except OSError:
                 pass
-        sockets.append((settings, applied_by_family.get(sock.family, set())))
+        sockets.append(settings)
         return connection
 
     def inspect_socket(self, *args, **kwargs):
@@ -595,16 +630,17 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                 assert response.output_text == f"ACTION{index + 1}"
                 assert response.usage.reasoning_tokens == 1
         assert sockets
-        for settings, applied in sockets:
+        for settings in sockets:
             keepalive = (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
-            if keepalive in settings:
-                assert bool(settings[keepalive]) is (
-                    not use_proxy and keepalive in applied
-                )
-            if not use_proxy:
-                for level, option, expected in accepted_options:
-                    key = (level, option)
-                    if key not in settings or key not in applied:
+            assert bool(settings[keepalive]) is (
+                not use_proxy
+                and (not reject_live_options or reject_live_options == "tuning")
+            )
+            if not use_proxy and (
+                not reject_live_options or reject_live_options == "tuning"
+            ):
+                for key, expected in supported_options.items():
+                    if reject_live_options == "tuning" and key == rejected_option:
                         continue
                     actual = settings[key]
                     if key == keepalive:

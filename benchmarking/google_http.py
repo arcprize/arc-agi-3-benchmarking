@@ -18,17 +18,20 @@ logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=128)
-def _log_live_option_failure(option: tuple[int, int], error_number: int | None) -> None:
+def _log_live_option_failure(
+    family: int, option: tuple[int, int], error_number: int | None
+) -> None:
     logger.warning(
-        "Gemini live socket option rejected: option=%s errno=%s; "
+        "Gemini live socket option rejected: family=%s option=%s errno=%s; "
         "retaining accepted settings without retrying the request.",
+        family,
         option,
         error_number,
     )
 
 
 @lru_cache(maxsize=128)
-def _log_live_settings(family: int, accepted: tuple[tuple[int, int], ...]) -> None:
+def _log_live_settings(family: int, accepted: tuple[str, ...]) -> None:
     logger.info(
         "Gemini applied keepalive socket options: family=%s options=%s",
         family,
@@ -52,11 +55,11 @@ class _KeepaliveBackend(httpcore.SyncBackend):
             try:
                 sock.setsockopt(*option)
             except OSError as exc:
-                _log_live_option_failure(option[:2], exc.errno)
+                _log_live_option_failure(sock.family, option[:2], exc.errno)
                 if option[:2] == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
                     break
             else:
-                accepted.append(option[:2])
+                accepted.append(repr(option))
         _log_live_settings(sock.family, tuple(accepted))
         return stream
 
