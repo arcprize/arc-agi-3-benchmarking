@@ -175,12 +175,22 @@ def google_http_client_args() -> dict[str, Any]:
     proxies = get_environment_proxies()
     for pattern, value in proxies.items():
         if value is None:
+            try:
+                port = httpx.URL(pattern).port
+                if port is not None and not 1 <= port <= 65535:
+                    raise ValueError("Bypass port outside the valid range")
+            except (ValueError, httpx.InvalidURL):
+                raise ValueError(
+                    "Invalid NO_PROXY proxy-bypass configuration."
+                ) from None
             continue
         setting = pattern.split(":", 1)[0].upper() + "_PROXY"
         try:
             proxy = httpx.Proxy(value)
             if not proxy.url.host:
                 raise ValueError("Missing proxy host")
+            if proxy.url.port is not None and not 1 <= proxy.url.port <= 65535:
+                raise ValueError("Proxy port outside the valid range")
             with httpx.HTTPTransport(proxy=proxy, verify=verify):
                 pass
         except ImportError:

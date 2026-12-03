@@ -39,6 +39,23 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("port", [1, 65535])
+def test_valid_proxy_port_boundaries_are_checked_without_connecting(monkeypatch, port):
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {
+            "https": f"http://proxy.invalid:{port}",
+        },
+    )
+
+    def unexpected_connection(*_args, **_kwargs):
+        pytest.fail("Preflight must not open network connections")
+
+    monkeypatch.setattr(socket, "create_connection", unexpected_connection)
+    google_http.validate_google_client_settings()
+
+
 def test_missing_socks_support_names_setting_without_url(monkeypatch):
     monkeypatch.setattr(
         httpx_utils,
@@ -61,10 +78,11 @@ def test_missing_socks_support_names_setting_without_url(monkeypatch):
 
 
 @pytest.mark.parametrize("active_proxy", [False, True])
+@pytest.mark.parametrize("port", ["bad-port", "0", "65536"])
 def test_invalid_proxy_bypass_fails_without_exposing_its_value(
-    monkeypatch, active_proxy
+    monkeypatch, active_proxy, port
 ):
-    value = "https://proxy-secret@proxy.invalid:bad-port"
+    value = f"https://proxy-secret@proxy.invalid:{port}"
     proxies = {"no": value}
     if active_proxy:
         proxies["https"] = "http://proxy.invalid:8080"
@@ -81,6 +99,9 @@ def test_invalid_proxy_bypass_fails_without_exposing_its_value(
     [
         "ftp://username:proxy-secret@proxy.invalid:8080",
         "http://username:proxy-secret@proxy.invalid:bad-port",
+        "http://username:proxy-secret@proxy.invalid:0",
+        "http://username:proxy-secret@proxy.invalid:-1",
+        "http://username:proxy-secret@proxy.invalid:65536",
         "http://",
     ],
 )
