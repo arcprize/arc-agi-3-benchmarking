@@ -16,6 +16,57 @@ def clear_anthropic_wif_environment(monkeypatch):
 
 @pytest.mark.unit
 class TestMainCliHelpers:
+    @pytest.mark.parametrize(
+        "invalid_tls", ["directory", "missing-file", "invalid-file"]
+    )
+    def test_invalid_gemini_tls_exits_before_any_remote_state(
+        self, monkeypatch, tmp_path, caplog, invalid_tls
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            "sys.argv", ["main.py", "--config", "gemini-test", "--game", "ls20"]
+        )
+        monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
+        monkeypatch.setattr(
+            cli_main, "print_requested_resource_lists", lambda *a, **k: False
+        )
+        monkeypatch.setattr(
+            cli_main,
+            "get_model_config",
+            lambda _id: {
+                "runtime": {"sdk": "google-genai"},
+                "client": {"api_key_env": "TEST_GOOGLE_KEY"},
+            },
+        )
+        monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        target = tmp_path / "invalid-ca"
+        variable = "SSL_CERT_DIR" if invalid_tls == "directory" else "SSL_CERT_FILE"
+        if invalid_tls == "invalid-file":
+            target.write_text("not a certificate")
+        monkeypatch.setenv(variable, str(target))
+        fetch_games = MagicMock()
+        swarm = MagicMock()
+        monkeypatch.setattr(cli_main, "fetch_available_games", fetch_games)
+        monkeypatch.setattr(cli_main, "Swarm", swarm)
+        root = logging.getLogger()
+        original_handlers = root.handlers[:]
+        original_level = root.level
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                cli_main.main()
+            assert exc_info.value.code == 2
+            assert variable in caplog.text
+            fetch_games.assert_not_called()
+            swarm.assert_not_called()
+        finally:
+            for handler in root.handlers[:]:
+                if handler not in original_handlers:
+                    root.removeHandler(handler)
+                    handler.close()
+            root.setLevel(original_level)
+
     def test_gemini_diagnostics_are_present_after_log_reinitialization(
         self, monkeypatch, tmp_path
     ):

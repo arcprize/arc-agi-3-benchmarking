@@ -139,11 +139,8 @@ def _keepalive_socket_options() -> tuple[tuple[int, int, int], ...]:
     return tuple(candidates)
 
 
-def google_http_client_args() -> dict[str, object]:
-    """Enable keepalive while preserving backend and environment proxy routing."""
-    options = _keepalive_socket_options()
-    if not options:
-        return {}
+def google_tls_context() -> ssl.SSLContext:
+    """Validate TLS inputs without creating a client or making a request."""
     cert_directories = os.environ.get("SSL_CERT_DIR")
     for directory in (cert_directories or "").split(os.pathsep):
         if directory and (
@@ -155,10 +152,23 @@ def google_http_client_args() -> dict[str, object]:
             )
     # Match the SDK's API-key TLS defaults, including both CA environment
     # settings, and share this context with its proxy and async clients.
-    verify = ssl.create_default_context(
-        cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
-        capath=cert_directories,
-    )
+    try:
+        return ssl.create_default_context(
+            cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
+            capath=cert_directories,
+        )
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            "Invalid Gemini TLS configuration; check SSL_CERT_FILE and SSL_CERT_DIR."
+        ) from exc
+
+
+def google_http_client_args() -> dict[str, object]:
+    """Enable keepalive while preserving backend and environment proxy routing."""
+    options = _keepalive_socket_options()
+    if not options:
+        return {}
+    verify = google_tls_context()
     # Use httpx's own proxy patterns so NO_PROXY wildcards, domains, and ports
     # match the client's routing exactly, including system proxy settings.
     proxies = get_environment_proxies()

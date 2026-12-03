@@ -273,7 +273,7 @@ def main() -> None:
         validate_required_model_credentials(args.config)
     except ValueError as e:
         logger.error(str(e))
-        return
+        raise SystemExit(2) from e
 
     print(f"{ROOT_URL}/api/games")
 
