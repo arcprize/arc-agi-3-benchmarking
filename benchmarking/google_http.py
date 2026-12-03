@@ -54,7 +54,11 @@ class _KeepaliveTransport(httpx.HTTPTransport):
     ) -> None:
         # HTTPTransport does not expose a network_backend argument. Supply a
         # public HTTPcore pool with HTTPX's default limits and our socket setup.
-        limits = httpx.Limits()
+        limits = httpx.Limits(
+            max_connections=100,
+            max_keepalive_connections=20,
+            keepalive_expiry=5.0,
+        )
         self._pool = httpcore.ConnectionPool(
             ssl_context=verify,
             max_connections=limits.max_connections,

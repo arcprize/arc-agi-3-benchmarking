@@ -33,6 +33,24 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+def test_tuned_pool_retains_httpx_default_connection_limits():
+    with (
+        httpx.HTTPTransport() as reference,
+        google_http._KeepaliveTransport(
+            ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),),
+            ssl.create_default_context(),
+        ) as tuned,
+    ):
+        for attribute in (
+            "_max_connections",
+            "_max_keepalive_connections",
+            "_keepalive_expiry",
+        ):
+            assert getattr(tuned._pool, attribute) == getattr(
+                reference._pool, attribute
+            )
+
+
 @pytest.fixture(scope="module")
 def https_certificate(tmp_path_factory):
     directory = tmp_path_factory.mktemp("gemini-https")
