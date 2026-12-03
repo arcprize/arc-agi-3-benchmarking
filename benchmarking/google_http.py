@@ -176,7 +176,10 @@ def google_http_client_args() -> dict[str, Any]:
     for pattern, value in proxies.items():
         if value is None:
             try:
-                port = httpx.URL(pattern).port
+                bypass = httpx.URL(pattern)
+                if not bypass.host:
+                    raise ValueError("Missing bypass host")
+                port = bypass.port
                 if port is not None and not 1 <= port <= 65535:
                     raise ValueError("Bypass port outside the valid range")
             except (ValueError, httpx.InvalidURL):

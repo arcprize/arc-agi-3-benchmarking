@@ -246,6 +246,11 @@ class TestBuildModelRuntimeClient:
         )
 
     def test_builds_google_genai_client_from_runtime_sdk(self, monkeypatch):
+        from benchmarking import google_http
+
+        monkeypatch.setattr(google_http, "google_http_client_args", lambda: {})
+        monkeypatch.setenv("SSL_CERT_FILE", "unused-invalid-ca-path")
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://unused.invalid:1080")
         monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
         monkeypatch.setattr(
             runtime_clients,
@@ -265,6 +270,11 @@ class TestBuildModelRuntimeClient:
         assert client.kwargs["http_options"].retry_options is None
 
     def test_google_genai_client_uses_default_google_api_key_env(self, monkeypatch):
+        from benchmarking import google_http
+
+        monkeypatch.setattr(google_http, "google_http_client_args", lambda: {})
+        monkeypatch.setenv("SSL_CERT_FILE", "unused-invalid-ca-path")
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://unused.invalid:1080")
         monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
         monkeypatch.setattr(
             runtime_clients,

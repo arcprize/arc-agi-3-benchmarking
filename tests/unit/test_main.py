@@ -39,6 +39,8 @@ class TestMainCliHelpers:
             },
         )
         if sdk == "google-genai":
+            monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+            monkeypatch.delenv("SSL_CERT_DIR", raising=False)
             monkeypatch.setenv("TEST_PROVIDER_KEY", "test-key")
             monkeypatch.setattr(
                 google_http,
@@ -62,7 +64,12 @@ class TestMainCliHelpers:
             assert exc_info.value.code == 2
             fetch_games.assert_not_called()
             swarm.assert_not_called()
-            assert "proxy-secret" not in (tmp_path / "logs.log").read_text()
+            logged = (tmp_path / "logs.log").read_text()
+            assert "proxy-secret" not in logged
+            expected_setting = (
+                "HTTPS_PROXY" if sdk == "google-genai" else "TEST_PROVIDER_KEY"
+            )
+            assert expected_setting in logged
         finally:
             for handler in root.handlers[:]:
                 if handler not in original_handlers:

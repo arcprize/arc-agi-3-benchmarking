@@ -39,6 +39,21 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+def test_proxy_bypass_wildcard_keeps_direct_transport(monkeypatch):
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {
+            "https": "http://proxy.invalid:8080",
+            "no": "*",
+        },
+    )
+    args = google_http.google_http_client_args()
+    with httpx.Client(**args) as client:
+        for url in ("http://example.invalid", "https://example.invalid"):
+            assert client._transport_for_url(httpx.URL(url)) is args["transport"]
+
+
 @pytest.mark.parametrize("port", [1, 65535])
 def test_valid_proxy_port_boundaries_are_checked_without_connecting(monkeypatch, port):
     monkeypatch.setattr(
@@ -78,11 +93,20 @@ def test_missing_socks_support_names_setting_without_url(monkeypatch):
 
 
 @pytest.mark.parametrize("active_proxy", [False, True])
-@pytest.mark.parametrize("port", ["bad-port", "0", "65536"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://proxy-secret@proxy.invalid:bad-port",
+        "https://proxy-secret@proxy.invalid:0",
+        "https://proxy-secret@proxy.invalid:65536",
+        "https://",
+        "all://",
+        "https://:443",
+    ],
+)
 def test_invalid_proxy_bypass_fails_without_exposing_its_value(
-    monkeypatch, active_proxy, port
+    monkeypatch, active_proxy, value
 ):
-    value = f"https://proxy-secret@proxy.invalid:{port}"
     proxies = {"no": value}
     if active_proxy:
         proxies["https"] = "http://proxy.invalid:8080"
@@ -625,12 +649,19 @@ def test_proxy_routing_keeps_all_direct_connections_alive(
 
 
 @pytest.fixture(autouse=True)
-def clear_keepalive_cache():
-    google_http._keepalive_socket_options.cache_clear()
-    google_http._log_live_option_failure.cache_clear()
-    google_http._log_live_settings.cache_clear()
+def clear_keepalive_cache(monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    cached_functions = (
+        google_http._keepalive_socket_options,
+        google_http._log_live_option_failure,
+        google_http._log_live_settings,
+    )
+    for function in cached_functions:
+        function.cache_clear()
     yield
-    google_http._keepalive_socket_options.cache_clear()
+    for function in cached_functions:
+        function.cache_clear()
 
 
 @pytest.mark.parametrize("idle_name", ["TCP_KEEPIDLE", "TCP_KEEPALIVE", None])
