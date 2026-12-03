@@ -6,6 +6,7 @@ import errno
 import ipaddress
 import json
 import logging
+import os
 import select
 import shutil
 import socket
@@ -35,6 +36,41 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("invalid_kind", ["missing", "file", "unreadable"])
+def test_invalid_ca_directory_fails_at_client_setup(
+    monkeypatch, tmp_path, invalid_kind
+):
+    directory = tmp_path / "ca"
+    if invalid_kind == "file":
+        directory.write_text("not a directory")
+    elif invalid_kind == "unreadable":
+        directory.mkdir()
+        monkeypatch.setattr(os, "access", lambda *_args: False)
+    monkeypatch.setenv("SSL_CERT_DIR", str(directory))
+    with pytest.raises(ValueError, match="SSL_CERT_DIR"):
+        google_http.google_http_client_args()
+
+
+def test_ca_directory_path_list_is_validated_and_preserved(monkeypatch, tmp_path):
+    directories = [tmp_path / "one", tmp_path / "two"]
+    for directory in directories:
+        directory.mkdir()
+    value = os.pathsep.join(str(directory) for directory in directories)
+    monkeypatch.setenv("SSL_CERT_DIR", value)
+    monkeypatch.setattr(httpx_utils, "getproxies", dict)
+    context_paths = []
+    create_context = ssl.create_default_context
+
+    def capture_context(*args, **kwargs):
+        context_paths.append(kwargs.get("capath"))
+        return create_context(*args, **kwargs)
+
+    monkeypatch.setattr(ssl, "create_default_context", capture_context)
+    with httpx.Client(**google_http.google_http_client_args()):
+        pass
+    assert context_paths == [value]
 
 
 @pytest.mark.parametrize("error_number", [errno.EBADF, errno.EIO])

@@ -11,10 +11,10 @@ dependencies = [
     "certifi>=2026.10.19",
     "dotenv>=0.9.9",
     "google-genai>=2.34.0,<3",
-    # Version-specific transport interfaces: review these together with any
-    # provider SDK upgrade, since all providers share this environment.
-    "httpcore==1.0.9",
-    "httpx==0.28.1",
+    # Transport integration supports these minor release lines. Review the
+    # bounds with provider SDK upgrades; exact tested versions live in uv.lock.
+    "httpcore>=1.0.9,<1.1",
+    "httpx>=0.28.1,<0.29",
     "langchain[openai]>=0.3.27",
     "langgraph>=0.6.3",
     "langgraph-checkpoint-sqlite>=2.0.11",

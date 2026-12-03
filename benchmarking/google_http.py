@@ -144,11 +144,20 @@ def google_http_client_args() -> dict[str, object]:
     options = _keepalive_socket_options()
     if not options:
         return {}
+    cert_directories = os.environ.get("SSL_CERT_DIR")
+    for directory in (cert_directories or "").split(os.pathsep):
+        if directory and (
+            not os.path.isdir(directory) or not os.access(directory, os.R_OK | os.X_OK)
+        ):
+            raise ValueError(
+                "SSL_CERT_DIR must contain existing, readable and searchable "
+                "CA directories."
+            )
     # Match the SDK's API-key TLS defaults, including both CA environment
     # settings, and share this context with its proxy and async clients.
     verify = ssl.create_default_context(
         cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
-        capath=os.environ.get("SSL_CERT_DIR"),
+        capath=cert_directories,
     )
     # Use httpx's own proxy patterns so NO_PROXY wildcards, domains, and ports
     # match the client's routing exactly, including system proxy settings.
