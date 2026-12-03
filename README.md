@@ -117,9 +117,12 @@ system retain the SDK's default proxy transport. Direct connections exempted by
 required. TLS verification uses the same CA context as the SDK, including
 `SSL_CERT_FILE` and `SSL_CERT_DIR`. Configured options, per-family applied
 settings, and setup failures are recorded in the runner's existing `logs.log`
-file. Diagnostic deduplication resets when the CLI opens a new run log. Gemini
-TLS and proxy settings are checked before a scorecard is opened; invalid
-startup configuration exits with status 2.
+file. Diagnostic deduplication resets when the CLI opens a new run log. Before
+opening a scorecard, preflight checks CA file loading, CA directory
+permissions, proxy URLs, port ranges, and bypass syntax. Certificates loaded
+from CA directories need OpenSSL-compatible hash entries; remote certificate
+trust and connectivity are verified when connecting. Startup validation errors
+exit with status 2.
 
 6. Or on all games:
 
