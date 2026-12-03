@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import socket
@@ -55,6 +56,29 @@ class _KeepaliveBackend(httpcore.SyncBackend):
             try:
                 sock.setsockopt(*option)
             except OSError as exc:
+                if exc.errno not in {
+                    errno.ENOPROTOOPT,
+                    errno.ENOTSUP,
+                    errno.EOPNOTSUPP,
+                    errno.EINVAL,
+                    errno.EPERM,
+                    errno.EACCES,
+                    errno.ENOSYS,
+                }:
+                    logger.warning(
+                        "Gemini socket setup failed: family=%s option=%s errno=%s; "
+                        "closing connection.",
+                        sock.family,
+                        option[:2],
+                        exc.errno,
+                    )
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+                    raise httpcore.ConnectError(
+                        f"Gemini socket setup failed with errno={exc.errno}"
+                    ) from exc
                 _log_live_option_failure(sock.family, option[:2], exc.errno)
                 if option[:2] == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
                     break

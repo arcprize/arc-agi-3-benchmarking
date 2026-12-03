@@ -6,8 +6,10 @@ import errno
 import ipaddress
 import json
 import logging
+import shutil
 import socket
 import ssl
+import subprocess
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +33,46 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("error_number", [errno.EBADF, errno.EIO])
+def test_broken_socket_fails_before_tls_or_request_write(monkeypatch, error_number):
+    connections = []
+    closed = []
+
+    class BrokenSocket:
+        family = socket.AF_INET
+
+        def setsockopt(self, *_args):
+            raise OSError(error_number, "Broken socket")
+
+    class BrokenStream(httpcore.NetworkStream):
+        def get_extra_info(self, _name):
+            return BrokenSocket()
+
+        def start_tls(self, *_args, **_kwargs):
+            pytest.fail("TLS must not start on a broken socket")
+
+        def write(self, *_args, **_kwargs):
+            pytest.fail("Request must not be written to a broken socket")
+
+        def close(self):
+            closed.append(True)
+
+    def connect_tcp(*_args, **_kwargs):
+        connections.append(True)
+        return BrokenStream()
+
+    monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", connect_tcp)
+    with httpx.Client(
+        transport=google_http._KeepaliveTransport(
+            ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),), ssl.create_default_context()
+        )
+    ) as client:
+        with pytest.raises(httpx.ConnectError, match=f"errno={error_number}"):
+            client.post("https://gemini.invalid", content=b"prompt")
+    assert len(connections) == 1
+    assert len(closed) == 1
 
 
 def test_live_settings_log_socket_family_and_applied_values(monkeypatch, caplog):
@@ -152,17 +194,38 @@ def https_certificate(tmp_path_factory):
             serialization.NoEncryption(),
         )
     )
-    return cert_path, key_path
+    ca_dir = None
+    if openssl := shutil.which("openssl"):
+        result = subprocess.run(
+            [openssl, "x509", "-hash", "-noout", "-in", str(cert_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        ca_hash = result.stdout.strip()
+        assert len(ca_hash) == 8 and all(c in "0123456789abcdef" for c in ca_hash)
+        ca_dir = directory / "certs"
+        ca_dir.mkdir()
+        shutil.copyfile(cert_path, ca_dir / f"{ca_hash}.0")
+    return cert_path, key_path, ca_dir
 
 
 @pytest.mark.parametrize("bypass_proxy", [False, True])
 @pytest.mark.parametrize("reject_options", [False, True])
+@pytest.mark.parametrize("ca_source", ["file", "directory"])
 def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
-    monkeypatch, https_certificate, bypass_proxy, reject_options
+    monkeypatch, https_certificate, bypass_proxy, reject_options, ca_source
 ):
-    cert_path, key_path = https_certificate
-    monkeypatch.setenv("SSL_CERT_FILE", str(cert_path))
-    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    cert_path, key_path, ca_dir = https_certificate
+    if ca_source == "directory":
+        if ca_dir is None:
+            pytest.skip("openssl is required to create a hashed CA directory")
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.setenv("SSL_CERT_DIR", str(ca_dir))
+    else:
+        monkeypatch.setenv("SSL_CERT_FILE", str(cert_path))
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     proxies = (
         {"https": "http://proxy.invalid:8080", "no": "127.0.0.1"}
         if bypass_proxy
