@@ -17,6 +17,60 @@ def clear_anthropic_wif_environment(monkeypatch):
 @pytest.mark.unit
 class TestMainCliHelpers:
     @pytest.mark.parametrize(
+        "sdk", ["openai-python", "anthropic-python", "google-genai"]
+    )
+    def test_provider_preflight_errors_exit_nonzero_without_remote_state(
+        self, monkeypatch, tmp_path, sdk
+    ):
+        from benchmarking import google_http
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("sys.argv", ["main.py", "--config", "test-config"])
+        monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
+        monkeypatch.setattr(
+            cli_main, "print_requested_resource_lists", lambda *a, **k: False
+        )
+        monkeypatch.setattr(
+            cli_main,
+            "get_model_config",
+            lambda _id: {
+                "runtime": {"sdk": sdk},
+                "client": {"api_key_env": "TEST_PROVIDER_KEY"},
+            },
+        )
+        if sdk == "google-genai":
+            monkeypatch.setenv("TEST_PROVIDER_KEY", "test-key")
+            monkeypatch.setattr(
+                google_http,
+                "get_environment_proxies",
+                lambda: {
+                    "https://": "ftp://username:proxy-secret@proxy.invalid:8080",
+                },
+            )
+        else:
+            monkeypatch.delenv("TEST_PROVIDER_KEY", raising=False)
+        fetch_games = MagicMock()
+        swarm = MagicMock()
+        monkeypatch.setattr(cli_main, "fetch_available_games", fetch_games)
+        monkeypatch.setattr(cli_main, "Swarm", swarm)
+        root = logging.getLogger()
+        original_handlers = root.handlers[:]
+        original_level = root.level
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                cli_main.main()
+            assert exc_info.value.code == 2
+            fetch_games.assert_not_called()
+            swarm.assert_not_called()
+            assert "proxy-secret" not in (tmp_path / "logs.log").read_text()
+        finally:
+            for handler in root.handlers[:]:
+                if handler not in original_handlers:
+                    root.removeHandler(handler)
+                    handler.close()
+            root.setLevel(original_level)
+
+    @pytest.mark.parametrize(
         "invalid_tls", ["directory", "missing-file", "invalid-file"]
     )
     def test_invalid_gemini_tls_exits_before_any_remote_state(

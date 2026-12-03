@@ -9,6 +9,7 @@ import socket
 import ssl
 from collections.abc import Iterable
 from functools import lru_cache
+from typing import Any
 
 import certifi
 import httpcore
@@ -163,7 +164,7 @@ def google_tls_context() -> ssl.SSLContext:
         ) from exc
 
 
-def google_http_client_args() -> dict[str, object]:
+def google_http_client_args() -> dict[str, Any]:
     """Enable keepalive while preserving backend and environment proxy routing."""
     options = _keepalive_socket_options()
     if not options:
@@ -172,6 +173,22 @@ def google_http_client_args() -> dict[str, object]:
     # Use httpx's own proxy patterns so NO_PROXY wildcards, domains, and ports
     # match the client's routing exactly, including system proxy settings.
     proxies = get_environment_proxies()
+    for pattern, value in proxies.items():
+        if value is None:
+            continue
+        setting = pattern.split(":", 1)[0].upper() + "_PROXY"
+        try:
+            proxy = httpx.Proxy(value)
+            if not proxy.url.host:
+                raise ValueError("Missing proxy host")
+            with httpx.HTTPTransport(proxy=proxy, verify=verify):
+                pass
+        except ImportError:
+            raise ValueError(
+                f"{setting} requires optional SOCKS proxy support (socksio)."
+            ) from None
+        except (ValueError, OSError, httpx.InvalidURL):
+            raise ValueError(f"Invalid {setting} proxy URL or configuration.") from None
     if any(proxy is not None for proxy in proxies.values()):
         # Supplying a default transport disables automatic proxy setup. Mount
         # direct routes instead, leaving proxy transports SDK-managed.
@@ -188,3 +205,13 @@ def google_http_client_args() -> dict[str, object]:
         mounts = dict.fromkeys(direct_patterns, transport)
         return {"verify": verify, "mounts": mounts}
     return {"verify": verify, "transport": _KeepaliveTransport(options, verify)}
+
+
+def validate_google_client_settings() -> None:
+    """Validate TLS, proxy URLs, and bypass patterns without network requests."""
+    args = google_http_client_args()
+    try:
+        with httpx.Client(**args):
+            pass
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("Invalid NO_PROXY proxy-bypass configuration.") from None

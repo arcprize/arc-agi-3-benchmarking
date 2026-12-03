@@ -1,6 +1,7 @@
 """Verify keepalive through real SDK sockets for both Gemini harness paths."""
 
 import base64
+import builtins
 import datetime
 import errno
 import ipaddress
@@ -36,6 +37,61 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+def test_missing_socks_support_names_setting_without_url(monkeypatch):
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {
+            "https": "socks5://username:proxy-secret@proxy.invalid:1080",
+        },
+    )
+    original_import = builtins.__import__
+
+    def missing_socks(name, *args, **kwargs):
+        if name == "socksio":
+            raise ImportError("SOCKS support unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_socks)
+    with pytest.raises(ValueError, match="HTTPS_PROXY.*socksio") as exc_info:
+        google_http.validate_google_client_settings()
+    assert "proxy-secret" not in str(exc_info.value)
+
+
+def test_invalid_proxy_bypass_fails_without_exposing_its_value(monkeypatch):
+    value = "https://proxy-secret@proxy.invalid:bad-port"
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {
+            "https": "http://proxy.invalid:8080",
+            "no": value,
+        },
+    )
+    with pytest.raises(ValueError, match="NO_PROXY") as exc_info:
+        google_http.validate_google_client_settings()
+    assert value not in str(exc_info.value)
+    assert "proxy-secret" not in str(exc_info.value)
+    assert exc_info.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ftp://username:proxy-secret@proxy.invalid:8080",
+        "http://username:proxy-secret@proxy.invalid:bad-port",
+        "http://",
+    ],
+)
+def test_invalid_proxy_fails_without_exposing_its_value(monkeypatch, value):
+    monkeypatch.setattr(httpx_utils, "getproxies", lambda: {"https": value})
+    with pytest.raises(ValueError, match="HTTPS_PROXY") as exc_info:
+        google_http.validate_google_client_settings()
+    assert value not in str(exc_info.value)
+    assert "proxy-secret" not in str(exc_info.value)
+    assert exc_info.value.__suppress_context__
 
 
 @pytest.mark.parametrize("invalid_kind", ["missing", "file", "unreadable"])

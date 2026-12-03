@@ -81,7 +81,7 @@ def validate_model_credentials(
     client_config: dict[str, Any],
     config_id: str,
 ) -> None:
-    """Check credentials and TLS settings before contacting AWS or the provider."""
+    """Check provider connection settings before contacting AWS or the provider."""
     if runtime_config.get("sdk") == "anthropic-python":
         if _read_anthropic_wif_environment() is not None:
             return
@@ -96,9 +96,9 @@ def validate_model_credentials(
     )
 
     if runtime_config.get("sdk") == "google-genai":
-        from .google_http import google_tls_context
+        from .google_http import validate_google_client_settings
 
-        google_tls_context()
+        validate_google_client_settings()
 
 
 def build_model_runtime_client(
