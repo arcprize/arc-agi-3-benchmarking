@@ -1,10 +1,13 @@
 """Verify keepalive through real SDK sockets for both Gemini harness paths."""
 
 import base64
+import datetime
 import errno
+import ipaddress
 import json
 import logging
 import socket
+import ssl
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +18,10 @@ import httpcore._backends.sync as sync_backend
 import httpx
 import httpx._utils as httpx_utils
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from google import genai
 
 from benchmarking import google_http, runtime_clients
@@ -24,6 +31,129 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(scope="module")
+def https_certificate(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("gemini-https")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = directory / "ca.pem"
+    key_path = directory / "server-key.pem"
+    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert_path, key_path
+
+
+@pytest.mark.parametrize("bypass_proxy", [False, True])
+@pytest.mark.parametrize("reject_options", [False, True])
+def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
+    monkeypatch, https_certificate, bypass_proxy, reject_options
+):
+    cert_path, key_path = https_certificate
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert_path))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    proxies = (
+        {"https": "http://proxy.invalid:8080", "no": "127.0.0.1"}
+        if bypass_proxy
+        else {}
+    )
+    monkeypatch.setattr(httpx_utils, "getproxies", lambda: proxies)
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(self.path)
+            payload = json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {"parts": [{"text": "ACTION1"}]},
+                            "finishReason": "STOP",
+                        }
+                    ]
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert_path, key_path)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    if reject_options:
+        original_socket = socket.socket
+
+        class RejectOptionsSocket(original_socket):
+            def setsockopt(self, level, option, value):
+                if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
+                    try:
+                        self.getpeername()
+                    except OSError:
+                        pass
+                    else:
+                        raise OSError(errno.EACCES, "Denied on connected socket")
+                return super().setsockopt(level, option, value)
+
+        monkeypatch.setattr(socket, "socket", RejectOptionsSocket)
+    args = google_http.google_http_client_args()
+    assert args["verify"].verify_mode == ssl.CERT_REQUIRED
+    transports = (
+        [args["transport"]] if "transport" in args else list(args["mounts"].values())
+    )
+    assert transports and all(
+        t._pool._ssl_context is args["verify"] for t in transports
+    )
+    try:
+        with genai.Client(
+            api_key="test-key",
+            http_options={
+                "base_url": f"https://127.0.0.1:{server.server_port}",
+                "client_args": args,
+                "timeout": 5000,
+            },
+        ) as client:
+            response = client.models.generate_content(
+                model="test-model", contents="frame"
+            )
+            assert response.text == "ACTION1"
+            assert len(requests) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.mark.parametrize(
@@ -46,13 +176,12 @@ def test_transport_does_not_retry_network_or_post_connect_errors(
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fail_request)
     transport = google_http._KeepaliveTransport(
-        ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),)
+        ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),), ssl.create_default_context()
     )
     with httpx.Client(transport=transport) as client:
         with pytest.raises(error_type):
             client.post("https://gemini.invalid", content=b"prompt")
     assert len(attempts) == 1
-    assert transport._fallback is None
 
 
 @pytest.mark.parametrize("fail_creation", [False, True])
@@ -138,6 +267,7 @@ def test_proxy_routing_keeps_all_direct_connections_alive(
 @pytest.fixture(autouse=True)
 def clear_keepalive_cache():
     google_http._keepalive_socket_options.cache_clear()
+    google_http._log_live_option_failure.cache_clear()
     yield
     google_http._keepalive_socket_options.cache_clear()
 
@@ -201,7 +331,9 @@ def test_rejected_socket_options_do_not_break_client_setup(
 @pytest.mark.parametrize("state", ["manual_rolling", "continuous_conversation"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("routing", ["direct", "proxy", "bypass", "bypass-all"])
-@pytest.mark.parametrize("reject_live_options", [False, True])
+@pytest.mark.parametrize(
+    "reject_live_options", [None, errno.ENOPROTOOPT, errno.EPERM, errno.EACCES]
+)
 def test_harness_requests_apply_keepalive_and_preserve_routing(
     monkeypatch, state, stream, routing, reject_live_options, caplog
 ):
@@ -226,11 +358,11 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     if not accepted_options:
         pytest.skip("TCP keepalive is unavailable on this platform")
     connect = sync_backend.SyncBackend.connect_tcp
+    tuned_connect = google_http._KeepaliveBackend.connect_tcp
     sockets = []
     requests = []
 
-    def inspect_socket(self, *args, **kwargs):
-        connection = connect(self, *args, **kwargs)
+    def record_socket(connection):
         sock = connection.get_extra_info("socket")
         settings = {
             (level, option): sock.getsockopt(level, option)
@@ -239,7 +371,21 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
         sockets.append(settings)
         return connection
 
+    def inspect_socket(self, *args, **kwargs):
+        connection = connect(self, *args, **kwargs)
+        return (
+            connection
+            if isinstance(self, google_http._KeepaliveBackend)
+            else record_socket(connection)
+        )
+
+    def inspect_tuned_socket(self, *args, **kwargs):
+        return record_socket(tuned_connect(self, *args, **kwargs))
+
     monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", inspect_socket)
+    monkeypatch.setattr(
+        google_http._KeepaliveBackend, "connect_tcp", inspect_tuned_socket
+    )
     signature = base64.b64encode(b"test-signature").decode()
 
     class Handler(BaseHTTPRequestHandler):
@@ -299,7 +445,7 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                     except OSError:
                         pass
                     else:
-                        raise OSError(errno.ENOPROTOOPT, "Unsupported on live socket")
+                        raise OSError(reject_live_options, "Unsupported on live socket")
                 return super().setsockopt(level, option, value)
 
         monkeypatch.setattr(socket, "socket", RejectLiveOptionsSocket)
@@ -388,9 +534,9 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                     else:
                         assert actual == expected
         assert len(requests) == 2
-        assert caplog.text.count(
-            "retrying connection with default socket settings"
-        ) == (1 if reject_live_options and not use_proxy else 0)
+        assert caplog.text.count("Gemini live socket option rejected") == (
+            1 if reject_live_options and not use_proxy else 0
+        )
         for path, headers, body in requests:
             assert path.startswith(
                 "http://gemini.invalid/v1beta/" if use_proxy else "/v1beta/"

@@ -2,66 +2,67 @@
 
 from __future__ import annotations
 
-import errno
 import logging
+import os
 import socket
+import ssl
+from collections.abc import Iterable
 from functools import lru_cache
-from threading import Lock
 
+import certifi
+import httpcore
 import httpx
 from httpx._utils import get_environment_proxies
 
 logger = logging.getLogger(__name__)
 
 
-class _KeepaliveTransport(httpx.HTTPTransport):
-    """Fall back only for socket-option errors before a request is sent."""
+@lru_cache(maxsize=128)
+def _log_live_option_failure(option: tuple[int, int], error_number: int | None) -> None:
+    logger.warning(
+        "Gemini live socket option rejected: option=%s errno=%s; "
+        "retaining accepted settings without retrying the request.",
+        option,
+        error_number,
+    )
 
-    def __init__(self, options: tuple[tuple[int, int, int], ...]):
-        super().__init__(socket_options=options)
-        self._fallback: httpx.HTTPTransport | None = None
-        self._fallback_lock = Lock()
 
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if self._fallback is not None:
-            return self._fallback.handle_request(request)
-        try:
-            return super().handle_request(request)
-        except httpx.ConnectError as exc:
-            cause: BaseException | None = exc
-            while cause is not None:
-                if isinstance(cause, OSError) and cause.errno in {
-                    errno.ENOPROTOOPT,
-                    errno.EINVAL,
-                    errno.ENOTSUP,
-                }:
+class _KeepaliveBackend(httpcore.SyncBackend):
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        stream = super().connect_tcp(host, port, timeout, local_address)
+        sock = stream.get_extra_info("socket")
+        for option in socket_options or ():
+            try:
+                sock.setsockopt(*option)
+            except OSError as exc:
+                _log_live_option_failure(option[:2], exc.errno)
+                if option[:2] == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
                     break
-                cause = cause.__cause__ or next(
-                    (arg for arg in cause.args if isinstance(arg, OSError)), None
-                )
-            else:
-                raise
-            with self._fallback_lock:
-                if self._fallback is None:
-                    logger.warning(
-                        "Gemini connection rejected socket tuning: errno=%s; "
-                        "retrying connection with default socket settings.",
-                        cause.errno,
-                    )
-                    self._fallback = httpx.HTTPTransport()
-            # ConnectError occurs before HTTP request bytes are written. Never
-            # retry read/write errors here, which could duplicate a generation.
-            return self._fallback.handle_request(request)
+        return stream
 
-    def close(self) -> None:
-        try:
-            super().close()
-        finally:
-            if self._fallback is not None:
-                self._fallback.close()
 
-    def __exit__(self, *_args: object) -> None:
-        self.close()
+class _KeepaliveTransport(httpx.HTTPTransport):
+    def __init__(
+        self, options: tuple[tuple[int, int, int], ...], verify: ssl.SSLContext
+    ) -> None:
+        # HTTPTransport does not expose a network_backend argument. Supply a
+        # public HTTPcore pool with HTTPX's default limits and our socket setup.
+        limits = httpx.Limits()
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=verify,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            socket_options=options,
+            network_backend=_KeepaliveBackend(),
+        )
 
 
 @lru_cache(maxsize=1)
@@ -113,6 +114,12 @@ def google_http_client_args() -> dict[str, object]:
     options = _keepalive_socket_options()
     if not options:
         return {}
+    # Match the SDK's API-key TLS defaults, including both CA environment
+    # settings, and share this context with its proxy and async clients.
+    verify = ssl.create_default_context(
+        cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
+        capath=os.environ.get("SSL_CERT_DIR"),
+    )
     # Use httpx's own proxy patterns so NO_PROXY wildcards, domains, and ports
     # match the client's routing exactly, including system proxy settings.
     proxies = get_environment_proxies()
@@ -120,13 +127,13 @@ def google_http_client_args() -> dict[str, object]:
         # Supplying a default transport disables automatic proxy setup. Mount
         # direct routes instead, leaving proxy transports SDK-managed.
         mounts = {
-            pattern: _KeepaliveTransport(options)
+            pattern: _KeepaliveTransport(options, verify)
             for pattern, proxy in proxies.items()
             if proxy is None
         }
         # A scheme-specific proxy leaves other schemes direct. The fallback
         # sorts after scheme-specific mounts, but must not replace ALL_PROXY.
         if "all://" not in proxies:
-            mounts["all://"] = _KeepaliveTransport(options)
-        return {"mounts": mounts}
-    return {"transport": _KeepaliveTransport(options)}
+            mounts["all://"] = _KeepaliveTransport(options, verify)
+        return {"verify": verify, "mounts": mounts}
+    return {"verify": verify, "transport": _KeepaliveTransport(options, verify)}
