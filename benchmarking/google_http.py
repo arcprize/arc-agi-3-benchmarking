@@ -204,7 +204,13 @@ def google_http_client_args() -> dict[str, Any]:
         transport = _KeepaliveTransport(options, verify)
         mounts = dict.fromkeys(direct_patterns, transport)
         return {"verify": verify, "mounts": mounts}
-    return {"verify": verify, "transport": _KeepaliveTransport(options, verify)}
+    return {
+        "verify": verify,
+        "transport": _KeepaliveTransport(options, verify),
+        # None selects the shared default transport while preserving HTTPX's
+        # validation of bypass patterns even when no proxy is configured.
+        "mounts": dict.fromkeys(proxies),
+    }
 
 
 def validate_google_client_settings() -> None:

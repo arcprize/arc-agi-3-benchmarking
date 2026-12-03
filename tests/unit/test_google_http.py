@@ -60,16 +60,15 @@ def test_missing_socks_support_names_setting_without_url(monkeypatch):
     assert "proxy-secret" not in str(exc_info.value)
 
 
-def test_invalid_proxy_bypass_fails_without_exposing_its_value(monkeypatch):
+@pytest.mark.parametrize("active_proxy", [False, True])
+def test_invalid_proxy_bypass_fails_without_exposing_its_value(
+    monkeypatch, active_proxy
+):
     value = "https://proxy-secret@proxy.invalid:bad-port"
-    monkeypatch.setattr(
-        httpx_utils,
-        "getproxies",
-        lambda: {
-            "https": "http://proxy.invalid:8080",
-            "no": value,
-        },
-    )
+    proxies = {"no": value}
+    if active_proxy:
+        proxies["https"] = "http://proxy.invalid:8080"
+    monkeypatch.setattr(httpx_utils, "getproxies", lambda: proxies)
     with pytest.raises(ValueError, match="NO_PROXY") as exc_info:
         google_http.validate_google_client_settings()
     assert value not in str(exc_info.value)
