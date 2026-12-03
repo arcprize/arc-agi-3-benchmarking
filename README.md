@@ -107,8 +107,10 @@ Both Standard and Provider Adapter harnesses enable TCP keepalive for direct
 Gemini connections, including streaming and non-streaming requests. Where
 supported, probes start after 60 seconds of inactivity, with a 15-second interval
 and a limit of four unanswered probes. Unsupported options fall back to accepted
-settings or operating system defaults. Request timeouts, retry policies,
-continuation handling, and token accounting remain unchanged. Connections using
+settings or operating system defaults. Socket-option connection errors fall back
+to the default transport before any HTTP request bytes are sent. Request timeouts,
+generation retry policies, continuation handling, and token accounting remain
+unchanged. Connections using
 an environment or system proxy retain the SDK's default proxy transport. Direct
 connections exempted by `NO_PROXY` still receive keepalive settings. No model
 config changes are required. The cached socket probe records accepted settings

@@ -2,14 +2,66 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import socket
 from functools import lru_cache
+from threading import Lock
 
 import httpx
 from httpx._utils import get_environment_proxies
 
 logger = logging.getLogger(__name__)
+
+
+class _KeepaliveTransport(httpx.HTTPTransport):
+    """Fall back only for socket-option errors before a request is sent."""
+
+    def __init__(self, options: tuple[tuple[int, int, int], ...]):
+        super().__init__(socket_options=options)
+        self._fallback: httpx.HTTPTransport | None = None
+        self._fallback_lock = Lock()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        if self._fallback is not None:
+            return self._fallback.handle_request(request)
+        try:
+            return super().handle_request(request)
+        except httpx.ConnectError as exc:
+            cause: BaseException | None = exc
+            while cause is not None:
+                if isinstance(cause, OSError) and cause.errno in {
+                    errno.ENOPROTOOPT,
+                    errno.EINVAL,
+                    errno.ENOTSUP,
+                }:
+                    break
+                cause = cause.__cause__ or next(
+                    (arg for arg in cause.args if isinstance(arg, OSError)), None
+                )
+            else:
+                raise
+            with self._fallback_lock:
+                if self._fallback is None:
+                    logger.warning(
+                        "Gemini connection rejected socket tuning: errno=%s; "
+                        "retrying connection with default socket settings.",
+                        cause.errno,
+                    )
+                    self._fallback = httpx.HTTPTransport()
+            # ConnectError occurs before HTTP request bytes are written. Never
+            # retry read/write errors here, which could duplicate a generation.
+            return self._fallback.handle_request(request)
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            if self._fallback is not None:
+                self._fallback.close()
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
 
 
 @lru_cache(maxsize=1)
@@ -68,13 +120,13 @@ def google_http_client_args() -> dict[str, object]:
         # Supplying a default transport disables automatic proxy setup. Mount
         # direct routes instead, leaving proxy transports SDK-managed.
         mounts = {
-            pattern: httpx.HTTPTransport(socket_options=options)
+            pattern: _KeepaliveTransport(options)
             for pattern, proxy in proxies.items()
             if proxy is None
         }
         # A scheme-specific proxy leaves other schemes direct. The fallback
         # sorts after scheme-specific mounts, but must not replace ALL_PROXY.
         if "all://" not in proxies:
-            mounts["all://"] = httpx.HTTPTransport(socket_options=options)
+            mounts["all://"] = _KeepaliveTransport(options)
         return {"mounts": mounts}
-    return {"transport": httpx.HTTPTransport(socket_options=options)}
+    return {"transport": _KeepaliveTransport(options)}

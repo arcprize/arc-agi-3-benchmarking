@@ -26,6 +26,35 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize(
+    "error_type,error_number",
+    [
+        (httpx.ConnectError, errno.ECONNREFUSED),
+        (httpx.ReadError, errno.ENOPROTOOPT),
+        (httpx.WriteError, errno.ENOPROTOOPT),
+        (httpx.ReadTimeout, errno.ENOPROTOOPT),
+    ],
+)
+def test_transport_does_not_retry_network_or_post_connect_errors(
+    monkeypatch, error_type, error_number
+):
+    attempts = []
+
+    def fail_request(self, request):
+        attempts.append(request)
+        raise error_type("Request failed") from OSError(error_number, "Unavailable")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fail_request)
+    transport = google_http._KeepaliveTransport(
+        ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),)
+    )
+    with httpx.Client(transport=transport) as client:
+        with pytest.raises(error_type):
+            client.post("https://gemini.invalid", content=b"prompt")
+    assert len(attempts) == 1
+    assert transport._fallback is None
+
+
 @pytest.mark.parametrize("fail_creation", [False, True])
 def test_socket_probe_failures_are_logged_to_disk_once(
     monkeypatch, tmp_path, fail_creation
@@ -172,8 +201,9 @@ def test_rejected_socket_options_do_not_break_client_setup(
 @pytest.mark.parametrize("state", ["manual_rolling", "continuous_conversation"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("routing", ["direct", "proxy", "bypass", "bypass-all"])
+@pytest.mark.parametrize("reject_live_options", [False, True])
 def test_harness_requests_apply_keepalive_and_preserve_routing(
-    monkeypatch, state, stream, routing
+    monkeypatch, state, stream, routing, reject_live_options, caplog
 ):
     for name in (
         "HTTP_PROXY",
@@ -258,6 +288,21 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    if reject_live_options:
+        original_socket = socket.socket
+
+        class RejectLiveOptionsSocket(original_socket):
+            def setsockopt(self, level, option, value):
+                if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
+                    try:
+                        self.getpeername()
+                    except OSError:
+                        pass
+                    else:
+                        raise OSError(errno.ENOPROTOOPT, "Unsupported on live socket")
+                return super().setsockopt(level, option, value)
+
+        monkeypatch.setattr(socket, "socket", RejectLiveOptionsSocket)
     if routing != "direct":
         proxy = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setenv("HTTP_PROXY", proxy)
@@ -332,11 +377,10 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                 assert response.usage.reasoning_tokens == 1
         assert sockets
         for settings in sockets:
-            assert (
-                bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)])
-                is not use_proxy
+            assert bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)]) is (
+                not use_proxy and not reject_live_options
             )
-            if not use_proxy:
+            if not use_proxy and not reject_live_options:
                 for level, option, expected in accepted_options:
                     actual = settings[(level, option)]
                     if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
@@ -344,6 +388,9 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                     else:
                         assert actual == expected
         assert len(requests) == 2
+        assert caplog.text.count(
+            "retrying connection with default socket settings"
+        ) == (1 if reject_live_options and not use_proxy else 0)
         for path, headers, body in requests:
             assert path.startswith(
                 "http://gemini.invalid/v1beta/" if use_proxy else "/v1beta/"

@@ -119,7 +119,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "dotenv", specifier = ">=0.9.9" },
     { name = "google-genai", specifier = ">=2.34.0,<3" },
-    { name = "httpx", specifier = ">=0.28.1,<1" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "langchain", extras = ["openai"], specifier = ">=0.3.27" },
     { name = "langgraph", specifier = ">=0.6.3" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=2.0.11" },

@@ -11,7 +11,7 @@ dependencies = [
     "certifi>=2026.10.19",
     "dotenv>=0.9.9",
     "google-genai>=2.34.0,<3",
-    "httpx>=0.28.1,<1",
+    "httpx==0.28.1",
     "langchain[openai]>=0.3.27",
     "langgraph>=0.6.3",
     "langgraph-checkpoint-sqlite>=2.0.11",
