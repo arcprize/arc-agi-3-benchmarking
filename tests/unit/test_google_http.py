@@ -33,6 +33,30 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+def test_keepalive_probe_falls_back_to_ipv6(monkeypatch):
+    families = []
+
+    class Probe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def setsockopt(self, *_args):
+            pass
+
+    def create_socket(family, _kind):
+        families.append(family)
+        if family == socket.AF_INET:
+            raise OSError(errno.EAFNOSUPPORT, "IPv4 unavailable")
+        return Probe()
+
+    monkeypatch.setattr(socket, "socket", create_socket)
+    assert google_http._keepalive_socket_options()
+    assert families == [socket.AF_INET, socket.AF_INET6]
+
+
 def test_direct_proxy_bypass_routes_share_one_connection_pool(monkeypatch):
     monkeypatch.setattr(
         httpx_utils,
@@ -255,7 +279,9 @@ def test_socket_probe_failures_are_logged_to_disk_once(
         handler.close()
     logged = path.read_text()
     expected_errno = errno.EACCES if fail_creation else errno.ENOPROTOOPT
-    assert logged.count(f"errno={expected_errno}") == 1
+    assert logged.count(f"errno={expected_errno}") == (
+        2 if hasattr(socket, "AF_INET6") else 1
+    )
     if not fail_creation:
         assert f"option={(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)}" in logged
 
@@ -372,7 +398,8 @@ def test_rejected_socket_options_do_not_break_client_setup(
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("routing", ["direct", "proxy", "bypass", "bypass-all"])
 @pytest.mark.parametrize(
-    "reject_live_options", [None, errno.ENOPROTOOPT, errno.EPERM, errno.EACCES]
+    "reject_live_options",
+    [None, errno.ENOPROTOOPT, errno.EPERM, errno.EACCES, "tuning"],
 )
 def test_harness_requests_apply_keepalive_and_preserve_routing(
     monkeypatch, state, stream, routing, reject_live_options, caplog
@@ -397,6 +424,11 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     accepted_options = google_http._keepalive_socket_options()
     if not accepted_options:
         pytest.skip("TCP keepalive is unavailable on this platform")
+    rejected_option = (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+    if reject_live_options == "tuning":
+        if len(accepted_options) < 2:
+            pytest.skip("No optional tuning settings supported on this platform")
+        rejected_option = accepted_options[1][:2]
     connect = sync_backend.SyncBackend.connect_tcp
     tuned_connect = google_http._KeepaliveBackend.connect_tcp
     sockets = []
@@ -481,13 +513,18 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
 
         class RejectLiveOptionsSocket(original_socket):
             def setsockopt(self, level, option, value):
-                if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
+                if (level, option) == rejected_option:
                     try:
                         self.getpeername()
                     except OSError:
                         pass
                     else:
-                        raise OSError(reject_live_options, "Unsupported on live socket")
+                        raise OSError(
+                            errno.ENOPROTOOPT
+                            if reject_live_options == "tuning"
+                            else reject_live_options,
+                            "Unsupported on live socket",
+                        )
                 return super().setsockopt(level, option, value)
 
         monkeypatch.setattr(socket, "socket", RejectLiveOptionsSocket)
@@ -566,10 +603,18 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
         assert sockets
         for settings in sockets:
             assert bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)]) is (
-                not use_proxy and not reject_live_options
+                not use_proxy
+                and (not reject_live_options or reject_live_options == "tuning")
             )
-            if not use_proxy and not reject_live_options:
+            if not use_proxy and (
+                not reject_live_options or reject_live_options == "tuning"
+            ):
                 for level, option, expected in accepted_options:
+                    if (
+                        reject_live_options == "tuning"
+                        and (level, option) == rejected_option
+                    ):
+                        continue
                     actual = settings[(level, option)]
                     if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
                         assert bool(actual) is bool(expected)

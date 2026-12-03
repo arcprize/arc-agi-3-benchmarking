@@ -103,19 +103,19 @@ Reasoning tokens are included in output tokens and reported separately.
 Streams that finish without usage metadata are rejected. Existing configs
 without the flag keep using non-streaming `generateContent`.
 
-Both Standard and Provider Adapter harnesses enable TCP keepalive for direct
-Gemini connections, including streaming and non-streaming requests. Where
-supported, probes start after 60 seconds of inactivity, with a 15-second interval
-and a limit of four unanswered probes. Unsupported options fall back to accepted
-settings or operating system defaults. Unsupported or denied live socket options
-are logged and skipped before any HTTP request bytes are sent. Request timeouts,
-generation retry policies, continuation handling, and token accounting remain
-unchanged. Connections using
-an environment or system proxy retain the SDK's default proxy transport. Direct
-connections exempted by `NO_PROXY` still receive keepalive settings. No model
-config changes are required. TLS verification uses the same CA context as the
-SDK, including `SSL_CERT_FILE` and `SSL_CERT_DIR`. The cached socket probe records accepted settings
-and setup failures in the runner's existing `logs.log` file.
+Both the Standard and the Provider Adapter harnesses enable TCP keepalive for
+direct Gemini connections, including streaming and non-streaming requests.
+Where supported, probes start after 60 seconds of inactivity, with a 15-second
+interval and a limit of four unanswered probes. Unsupported options fall back
+to accepted settings or operating system defaults. Unsupported or denied live
+socket options are logged and skipped before any HTTP request bytes are sent.
+Request timeouts, generation retry policies, continuation handling, and token
+accounting remain unchanged. Connections using an environment or system proxy
+retain the SDK's default proxy transport. Direct connections exempted by
+`NO_PROXY` still receive keepalive settings. No model config changes are
+required. TLS verification uses the same CA context as the SDK, including
+`SSL_CERT_FILE` and `SSL_CERT_DIR`. The cached socket probe records accepted
+settings and setup failures in the runner's existing `logs.log` file.
 
 6. Or on all games:
 
@@ -185,7 +185,7 @@ When you run a benchmark, a scorecard is saved on the ARC server. If you are log
 
 ## Anthropic authentication
 
-Both Standard and Provider Adapter harnesses support legacy API keys and AWS
+Both the Standard and the Provider Adapter harnesses support legacy API keys and AWS
 Workload Identity Federation (WIF). They use the same model configs; no WIF
 environment-variable names or authentication options need to be added to the
 model YAML.
