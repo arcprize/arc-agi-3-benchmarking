@@ -8,7 +8,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
+import httpcore
 import httpcore._backends.sync as sync_backend
+import httpx
 import httpx._utils as httpx_utils
 import pytest
 from google import genai
@@ -20,6 +22,50 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    "proxies,url,proxied",
+    [
+        ({"http": "http://proxy.invalid:8080"}, "https://gemini.invalid", False),
+        ({"http": "http://proxy.invalid:8080"}, "http://gemini.invalid", True),
+        ({"https": "http://proxy.invalid:8080"}, "http://gemini.invalid", False),
+        ({"https": "http://proxy.invalid:8080"}, "https://gemini.invalid", True),
+        ({"all": "http://proxy.invalid:8080"}, "https://gemini.invalid", True),
+        ({"all": "http://proxy.invalid:8080"}, "http://gemini.invalid", True),
+        (
+            {"https": "http://proxy.invalid:8080", "no": "gemini.invalid"},
+            "https://gemini.invalid",
+            False,
+        ),
+        (
+            {"all": "http://proxy.invalid:8080", "no": "gemini.invalid"},
+            "https://gemini.invalid",
+            False,
+        ),
+        (
+            {"all": "http://proxy.invalid:8080", "no": "gemini.invalid"},
+            "https://other.invalid",
+            True,
+        ),
+        (
+            {"https": "http://proxy.invalid:8080", "no": "*"},
+            "https://gemini.invalid",
+            False,
+        ),
+    ],
+)
+def test_proxy_routing_keeps_all_direct_connections_alive(
+    monkeypatch, proxies, url, proxied
+):
+    monkeypatch.setattr(httpx_utils, "getproxies", lambda: proxies)
+    options = ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),)
+    monkeypatch.setattr(google_http, "_keepalive_socket_options", lambda: options)
+    with httpx.Client(**google_http.google_http_client_args()) as client:
+        transport = client._transport_for_url(httpx.URL(url))
+        assert isinstance(transport._pool, httpcore.HTTPProxy) is proxied
+        if not proxied:
+            assert transport._pool._socket_options == options
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +125,9 @@ def test_rejected_socket_options_do_not_break_client_setup(
     )
     assert google_http._keepalive_socket_options() == expected
     if reject_keepalive:
-        monkeypatch.setattr(httpx_utils, "getproxies", urllib.request.getproxies_environment)
+        monkeypatch.setattr(
+            httpx_utils, "getproxies", urllib.request.getproxies_environment
+        )
         assert google_http.google_http_client_args() == {}
 
 
@@ -100,7 +148,9 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
         "no_proxy",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(httpx_utils, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(
+        httpx_utils, "getproxies", urllib.request.getproxies_environment
+    )
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
     use_proxy = routing == "proxy"
@@ -244,7 +294,10 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                 assert response.usage.reasoning_tokens == 1
         assert sockets
         for settings in sockets:
-            assert bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)]) is not use_proxy
+            assert (
+                bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)])
+                is not use_proxy
+            )
             if not use_proxy:
                 for level, option, expected in accepted_options:
                     actual = settings[(level, option)]

@@ -51,12 +51,15 @@ def google_http_client_args() -> dict[str, object]:
     proxies = get_environment_proxies()
     if any(proxy is not None for proxy in proxies.values()):
         # Supplying a default transport disables automatic proxy setup. Mount
-        # only direct bypasses instead, leaving proxy transports SDK-managed.
-        return {
-            "mounts": {
-                pattern: httpx.HTTPTransport(socket_options=options)
-                for pattern, proxy in proxies.items()
-                if proxy is None
-            }
+        # direct routes instead, leaving proxy transports SDK-managed.
+        mounts = {
+            pattern: httpx.HTTPTransport(socket_options=options)
+            for pattern, proxy in proxies.items()
+            if proxy is None
         }
+        # A scheme-specific proxy leaves other schemes direct. The fallback
+        # sorts after scheme-specific mounts, but must not replace ALL_PROXY.
+        if "all://" not in proxies:
+            mounts["all://"] = httpx.HTTPTransport(socket_options=options)
+        return {"mounts": mounts}
     return {"transport": httpx.HTTPTransport(socket_options=options)}
