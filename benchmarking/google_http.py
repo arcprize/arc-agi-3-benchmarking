@@ -27,6 +27,15 @@ def _log_live_option_failure(option: tuple[int, int], error_number: int | None) 
     )
 
 
+@lru_cache(maxsize=128)
+def _log_live_settings(family: int, accepted: tuple[tuple[int, int], ...]) -> None:
+    logger.info(
+        "Gemini applied keepalive socket options: family=%s options=%s",
+        family,
+        accepted,
+    )
+
+
 class _KeepaliveBackend(httpcore.SyncBackend):
     def connect_tcp(
         self,
@@ -38,6 +47,7 @@ class _KeepaliveBackend(httpcore.SyncBackend):
     ) -> httpcore.NetworkStream:
         stream = super().connect_tcp(host, port, timeout, local_address)
         sock = stream.get_extra_info("socket")
+        accepted = []
         for option in socket_options or ():
             try:
                 sock.setsockopt(*option)
@@ -45,6 +55,9 @@ class _KeepaliveBackend(httpcore.SyncBackend):
                 _log_live_option_failure(option[:2], exc.errno)
                 if option[:2] == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
                     break
+            else:
+                accepted.append(option[:2])
+        _log_live_settings(sock.family, tuple(accepted))
         return stream
 
 
@@ -83,45 +96,8 @@ def _keepalive_socket_options() -> tuple[tuple[int, int, int], ...]:
         if option is not None:
             candidates.append((socket.IPPROTO_TCP, option, value))
 
-    # Defined constants can still be unsupported by the running kernel. Check
-    # once on an unconnected socket so optional tuning cannot break requests.
-    families = [socket.AF_INET]
-    ipv6 = getattr(socket, "AF_INET6", None)
-    if ipv6 is not None:
-        families.append(ipv6)
-    for family in families:
-        accepted = []
-        try:
-            with socket.socket(family, socket.SOCK_STREAM) as probe:
-                for option in candidates:
-                    try:
-                        probe.setsockopt(*option)
-                    except OSError as exc:
-                        logger.warning(
-                            "Gemini keepalive socket option rejected: "
-                            "family=%s option=%s errno=%s",
-                            family,
-                            option,
-                            exc.errno,
-                        )
-                        if option == candidates[0]:
-                            break
-                    else:
-                        accepted.append(option)
-        except OSError as exc:
-            logger.warning(
-                "Gemini keepalive socket probe failed: family=%s errno=%s",
-                family,
-                exc.errno,
-            )
-            continue
-        if accepted:
-            logger.info("Gemini keepalive accepted socket options: %s", accepted)
-            return tuple(accepted)
-    logger.warning(
-        "Gemini TCP keepalive is unavailable; using default socket settings."
-    )
-    return ()
+    logger.info("Gemini keepalive candidate socket options: %s", candidates)
+    return tuple(candidates)
 
 
 def google_http_client_args() -> dict[str, object]:

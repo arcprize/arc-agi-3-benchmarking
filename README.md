@@ -114,8 +114,9 @@ accounting remain unchanged. Connections using an environment or system proxy
 retain the SDK's default proxy transport. Direct connections exempted by
 `NO_PROXY` still receive keepalive settings. No model config changes are
 required. TLS verification uses the same CA context as the SDK, including
-`SSL_CERT_FILE` and `SSL_CERT_DIR`. The cached socket probe records accepted
-settings and setup failures in the runner's existing `logs.log` file.
+`SSL_CERT_FILE` and `SSL_CERT_DIR`. Configured options, per-family applied
+settings, and setup failures are recorded in the runner's existing `logs.log`
+file.
 
 6. Or on all games:
 

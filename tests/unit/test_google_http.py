@@ -33,28 +33,31 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
-def test_keepalive_probe_falls_back_to_ipv6(monkeypatch):
-    families = []
+def test_connected_ipv6_socket_tries_settings_rejected_by_ipv4(monkeypatch):
+    sockets = []
+    options = google_http._keepalive_socket_options()
 
-    class Probe:
-        def __enter__(self):
-            return self
+    class ConnectedSocket:
+        def __init__(self, family):
+            self.family = family
+            self.attempted = []
 
-        def __exit__(self, *_args):
-            pass
+        def setsockopt(self, *option):
+            self.attempted.append(option)
+            if self.family == socket.AF_INET and option[0] == socket.IPPROTO_TCP:
+                raise OSError(errno.ENOPROTOOPT, "Unavailable for IPv4")
 
-        def setsockopt(self, *_args):
-            pass
+    def connect_tcp(_self, host, *_args):
+        sock = ConnectedSocket(socket.AF_INET if host == "ipv4" else socket.AF_INET6)
+        sockets.append(sock)
+        return SimpleNamespace(get_extra_info=lambda _name: sock)
 
-    def create_socket(family, _kind):
-        families.append(family)
-        if family == socket.AF_INET:
-            raise OSError(errno.EAFNOSUPPORT, "IPv4 unavailable")
-        return Probe()
-
-    monkeypatch.setattr(socket, "socket", create_socket)
-    assert google_http._keepalive_socket_options()
-    assert families == [socket.AF_INET, socket.AF_INET6]
+    monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", connect_tcp)
+    backend = google_http._KeepaliveBackend()
+    for host in ("ipv4", "ipv6"):
+        backend.connect_tcp(host, 443, socket_options=options)
+    assert sockets[0].attempted == list(options)
+    assert sockets[1].attempted == list(options)
 
 
 def test_direct_proxy_bypass_routes_share_one_connection_pool(monkeypatch):
@@ -177,30 +180,32 @@ def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    if reject_options:
-        original_socket = socket.socket
-
-        class RejectOptionsSocket(original_socket):
-            def setsockopt(self, level, option, value):
-                if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
-                    try:
-                        self.getpeername()
-                    except OSError:
-                        pass
-                    else:
-                        raise OSError(errno.EACCES, "Denied on connected socket")
-                return super().setsockopt(level, option, value)
-
-        monkeypatch.setattr(socket, "socket", RejectOptionsSocket)
-    args = google_http.google_http_client_args()
-    assert args["verify"].verify_mode == ssl.CERT_REQUIRED
-    transports = (
-        [args["transport"]] if "transport" in args else list(args["mounts"].values())
-    )
-    assert transports and all(
-        t._pool._ssl_context is args["verify"] for t in transports
-    )
     try:
+        if reject_options:
+            original_socket = socket.socket
+
+            class RejectOptionsSocket(original_socket):
+                def setsockopt(self, level, option, value):
+                    if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
+                        try:
+                            self.getpeername()
+                        except OSError:
+                            pass
+                        else:
+                            raise OSError(errno.EACCES, "Denied on connected socket")
+                    return super().setsockopt(level, option, value)
+
+            monkeypatch.setattr(socket, "socket", RejectOptionsSocket)
+        args = google_http.google_http_client_args()
+        assert args["verify"].verify_mode == ssl.CERT_REQUIRED
+        transports = (
+            [args["transport"]]
+            if "transport" in args
+            else list(args["mounts"].values())
+        )
+        assert transports and all(
+            t._pool._ssl_context is args["verify"] for t in transports
+        )
         with genai.Client(
             api_key="test-key",
             http_options={
@@ -248,42 +253,38 @@ def test_transport_does_not_retry_network_or_post_connect_errors(
     assert len(attempts) == 1
 
 
-@pytest.mark.parametrize("fail_creation", [False, True])
-def test_socket_probe_failures_are_logged_to_disk_once(
-    monkeypatch, tmp_path, fail_creation
+@pytest.mark.parametrize("error_number", [errno.ENOPROTOOPT, errno.EACCES])
+def test_live_socket_failures_are_logged_to_disk_once(
+    monkeypatch, tmp_path, error_number
 ):
-    class Probe:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
+    class ConnectedSocket:
+        family = socket.AF_INET
 
         def setsockopt(self, *_args):
-            raise OSError(errno.ENOPROTOOPT, "Unavailable")
+            raise OSError(error_number, "Unavailable")
 
-    def create_socket(*_args):
-        if fail_creation:
-            raise OSError(errno.EACCES, "Unavailable")
-        return Probe()
-
-    monkeypatch.setattr(socket, "socket", create_socket)
+    stream = SimpleNamespace(get_extra_info=lambda _name: ConnectedSocket())
+    monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", lambda *_args: stream)
     path = tmp_path / "logs.log"
     handler = logging.FileHandler(path)
     google_http.logger.addHandler(handler)
     try:
-        assert google_http._keepalive_socket_options() == ()
-        assert google_http._keepalive_socket_options() == ()
+        backend = google_http._KeepaliveBackend()
+        for _ in range(2):
+            assert (
+                backend.connect_tcp(
+                    "test.invalid",
+                    443,
+                    socket_options=google_http._keepalive_socket_options(),
+                )
+                is stream
+            )
     finally:
         google_http.logger.removeHandler(handler)
         handler.close()
     logged = path.read_text()
-    expected_errno = errno.EACCES if fail_creation else errno.ENOPROTOOPT
-    assert logged.count(f"errno={expected_errno}") == (
-        2 if hasattr(socket, "AF_INET6") else 1
-    )
-    if not fail_creation:
-        assert f"option={(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)}" in logged
+    assert logged.count(f"errno={error_number}") == 1
+    assert f"option={(socket.SOL_SOCKET, socket.SO_KEEPALIVE)}" in logged
 
 
 @pytest.mark.parametrize(
@@ -334,29 +335,17 @@ def test_proxy_routing_keeps_all_direct_connections_alive(
 def clear_keepalive_cache():
     google_http._keepalive_socket_options.cache_clear()
     google_http._log_live_option_failure.cache_clear()
+    google_http._log_live_settings.cache_clear()
     yield
     google_http._keepalive_socket_options.cache_clear()
 
 
 @pytest.mark.parametrize("idle_name", ["TCP_KEEPIDLE", "TCP_KEEPALIVE", None])
 def test_keepalive_options_support_platform_socket_constants(monkeypatch, idle_name):
-    class Probe:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def setsockopt(self, *_args):
-            pass
-
     constants = {
         "SOL_SOCKET": 1,
         "SO_KEEPALIVE": 2,
         "IPPROTO_TCP": 3,
-        "AF_INET": 4,
-        "SOCK_STREAM": 5,
-        "socket": lambda *_: Probe(),
     }
     expected = [(1, 2, 1)]
     if idle_name:
@@ -365,33 +354,6 @@ def test_keepalive_options_support_platform_socket_constants(monkeypatch, idle_n
     monkeypatch.setattr(google_http, "socket", SimpleNamespace(**constants))
 
     assert google_http._keepalive_socket_options() == tuple(expected)
-
-
-@pytest.mark.parametrize("reject_keepalive", [False, True])
-def test_rejected_socket_options_do_not_break_client_setup(
-    monkeypatch, reject_keepalive
-):
-    class Probe:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def setsockopt(self, level, option, value):
-            if reject_keepalive or level == socket.IPPROTO_TCP:
-                raise OSError("Unsupported socket option")
-
-    monkeypatch.setattr(socket, "socket", lambda *_: Probe())
-    expected = (
-        () if reject_keepalive else ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),)
-    )
-    assert google_http._keepalive_socket_options() == expected
-    if reject_keepalive:
-        monkeypatch.setattr(
-            httpx_utils, "getproxies", urllib.request.getproxies_environment
-        )
-        assert google_http.google_http_client_args() == {}
 
 
 @pytest.mark.parametrize("state", ["manual_rolling", "continuous_conversation"])
