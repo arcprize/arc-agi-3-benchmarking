@@ -359,15 +359,30 @@ def test_transport_does_not_retry_network_or_post_connect_errors(
     assert len(request_starts) == (0 if core_error is httpcore.ConnectError else 1)
 
 
-@pytest.mark.parametrize("error_number", [errno.ENOPROTOOPT, errno.EACCES, errno.EPERM])
+@pytest.mark.parametrize(
+    "error_number,winerror",
+    [
+        (errno.ENOPROTOOPT, None),
+        (errno.EACCES, None),
+        (errno.EPERM, None),
+        (10013, None),
+        (10022, None),
+        (10042, None),
+        (10045, None),
+        (errno.EIO, 10042),
+    ],
+)
 def test_live_socket_failures_are_logged_to_disk_once(
-    monkeypatch, tmp_path, error_number
+    monkeypatch, tmp_path, error_number, winerror
 ):
     class ConnectedSocket:
         family = socket.AF_INET
 
         def setsockopt(self, *_args):
-            raise OSError(error_number, "Unavailable")
+            exc = OSError(error_number, "Unavailable")
+            if winerror is not None:
+                exc.winerror = winerror
+            raise exc
 
     sock = ConnectedSocket()
     stream = SimpleNamespace(get_extra_info=lambda _name: sock)
@@ -392,7 +407,7 @@ def test_live_socket_failures_are_logged_to_disk_once(
         google_http.logger.removeHandler(handler)
         handler.close()
     logged = path.read_text()
-    assert logged.count(f"errno={error_number}") == 2
+    assert logged.count(f"errno={winerror or error_number}") == 2
     for family in (socket.AF_INET, socket.AF_INET6):
         assert f"family={family}" in logged
     assert f"option={(socket.SOL_SOCKET, socket.SO_KEEPALIVE)}" in logged

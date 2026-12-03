@@ -56,7 +56,8 @@ class _KeepaliveBackend(httpcore.SyncBackend):
             try:
                 sock.setsockopt(*option)
             except OSError as exc:
-                if exc.errno not in {
+                error_number = getattr(exc, "winerror", None) or exc.errno
+                if error_number not in {
                     errno.ENOPROTOOPT,
                     errno.ENOTSUP,
                     errno.EOPNOTSUPP,
@@ -64,22 +65,26 @@ class _KeepaliveBackend(httpcore.SyncBackend):
                     errno.EPERM,
                     errno.EACCES,
                     errno.ENOSYS,
+                    10013,  # WSAEACCES
+                    10022,  # WSAEINVAL
+                    10042,  # WSAENOPROTOOPT
+                    10045,  # WSAEOPNOTSUPP
                 }:
                     logger.warning(
                         "Gemini socket setup failed: family=%s option=%s errno=%s; "
                         "closing connection.",
                         sock.family,
                         option[:2],
-                        exc.errno,
+                        error_number,
                     )
                     try:
                         stream.close()
                     except OSError:
                         pass
                     raise httpcore.ConnectError(
-                        f"Gemini socket setup failed with errno={exc.errno}"
+                        f"Gemini socket setup failed with errno={error_number}"
                     ) from exc
-                _log_live_option_failure(sock.family, option[:2], exc.errno)
+                _log_live_option_failure(sock.family, option[:2], error_number)
                 if option[:2] == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
                     break
             else:
