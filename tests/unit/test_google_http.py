@@ -6,11 +6,13 @@ import errno
 import ipaddress
 import json
 import logging
+import select
 import shutil
 import socket
 import ssl
 import subprocess
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -211,11 +213,11 @@ def https_certificate(tmp_path_factory):
     return cert_path, key_path, ca_dir
 
 
-@pytest.mark.parametrize("bypass_proxy", [False, True])
+@pytest.mark.parametrize("routing", ["direct", "bypass", "proxy"])
 @pytest.mark.parametrize("reject_options", [False, True])
 @pytest.mark.parametrize("ca_source", ["file", "directory"])
 def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
-    monkeypatch, https_certificate, bypass_proxy, reject_options, ca_source
+    monkeypatch, https_certificate, routing, reject_options, ca_source
 ):
     cert_path, key_path, ca_dir = https_certificate
     if ca_source == "directory":
@@ -228,7 +230,7 @@ def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
         monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     proxies = (
         {"https": "http://proxy.invalid:8080", "no": "127.0.0.1"}
-        if bypass_proxy
+        if routing == "bypass"
         else {}
     )
     monkeypatch.setattr(httpx_utils, "getproxies", lambda: proxies)
@@ -256,15 +258,61 @@ def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert_path, key_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
     )
     thread.start()
+    proxy_server = None
+    proxy_thread = None
+    proxy_connections = []
     try:
+        if routing == "proxy":
+
+            class ConnectProxy(BaseHTTPRequestHandler):
+                def do_CONNECT(self):
+                    assert self.path == f"127.0.0.1:{server.server_port}"
+                    proxy_connections.append(self.path)
+                    self.close_connection = True
+                    self.connection.settimeout(5)
+                    with socket.create_connection(
+                        server.server_address, timeout=5
+                    ) as upstream:
+                        self.send_response(200)
+                        self.end_headers()
+                        deadline = time.monotonic() + 10
+                        while time.monotonic() < deadline:
+                            ready, _, _ = select.select(
+                                [self.connection, upstream], [], [], 0.1
+                            )
+                            for source in ready:
+                                try:
+                                    data = source.recv(65536)
+                                    if not data:
+                                        return
+                                    target = (
+                                        upstream
+                                        if source is self.connection
+                                        else self.connection
+                                    )
+                                    target.sendall(data)
+                                except OSError:
+                                    return
+
+                def log_message(self, *_args):
+                    pass
+
+            proxy_server = ThreadingHTTPServer(("127.0.0.1", 0), ConnectProxy)
+            proxy_thread = threading.Thread(
+                target=proxy_server.serve_forever,
+                kwargs={"poll_interval": 0.01},
+                daemon=True,
+            )
+            proxy_thread.start()
+            proxies["https"] = f"http://127.0.0.1:{proxy_server.server_port}"
         if reject_options:
             original_socket = socket.socket
 
@@ -303,7 +351,14 @@ def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
             )
             assert response.text == "ACTION1"
             assert len(requests) == 1
+            assert len(proxy_connections) == (1 if routing == "proxy" else 0)
     finally:
+        if proxy_server is not None:
+            if proxy_thread is not None and proxy_thread.is_alive():
+                proxy_server.shutdown()
+            proxy_server.server_close()
+            if proxy_thread is not None and proxy_thread.ident is not None:
+                proxy_thread.join(timeout=5)
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
