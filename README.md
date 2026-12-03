@@ -109,8 +109,9 @@ supported, probes start after 60 seconds of inactivity, with a 15-second interva
 and a limit of four unanswered probes. Unsupported options fall back to accepted
 settings or operating system defaults. Request timeouts, retry policies,
 continuation handling, and token accounting remain unchanged. Connections using
-an environment or system proxy retain the SDK's default transport to preserve
-proxy routing. No model config changes are required.
+an environment or system proxy retain the SDK's default proxy transport. Direct
+connections exempted by `NO_PROXY` still receive keepalive settings. No model
+config changes are required.
 
 6. Or on all games:
 

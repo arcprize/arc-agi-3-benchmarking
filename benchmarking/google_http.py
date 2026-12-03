@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import socket
 from functools import lru_cache
-from urllib.request import getproxies
 
 import httpx
+from httpx._utils import get_environment_proxies
 
 
 @lru_cache(maxsize=1)
@@ -43,12 +43,20 @@ def _keepalive_socket_options() -> tuple[tuple[int, int, int], ...]:
 
 def google_http_client_args() -> dict[str, object]:
     """Enable keepalive while preserving backend and environment proxy routing."""
-    # Supplying a transport disables httpx's automatic environment proxy setup.
-    # Retain SDK defaults for proxied connections rather than bypassing a proxy.
-    proxies = getproxies()
-    if any(proxies.get(scheme) for scheme in ("http", "https", "all")):
-        return {}
     options = _keepalive_socket_options()
     if not options:
         return {}
+    # Use httpx's own proxy patterns so NO_PROXY wildcards, domains, and ports
+    # match the client's routing exactly, including system proxy settings.
+    proxies = get_environment_proxies()
+    if any(proxy is not None for proxy in proxies.values()):
+        # Supplying a default transport disables automatic proxy setup. Mount
+        # only direct bypasses instead, leaving proxy transports SDK-managed.
+        return {
+            "mounts": {
+                pattern: httpx.HTTPTransport(socket_options=options)
+                for pattern, proxy in proxies.items()
+                if proxy is None
+            }
+        }
     return {"transport": httpx.HTTPTransport(socket_options=options)}

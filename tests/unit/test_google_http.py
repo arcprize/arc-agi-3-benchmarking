@@ -4,10 +4,12 @@ import base64
 import json
 import socket
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import httpcore._backends.sync as sync_backend
+import httpx._utils as httpx_utils
 import pytest
 from google import genai
 
@@ -77,15 +79,15 @@ def test_rejected_socket_options_do_not_break_client_setup(
     )
     assert google_http._keepalive_socket_options() == expected
     if reject_keepalive:
-        monkeypatch.setattr(google_http, "getproxies", dict)
+        monkeypatch.setattr(httpx_utils, "getproxies", urllib.request.getproxies_environment)
         assert google_http.google_http_client_args() == {}
 
 
 @pytest.mark.parametrize("state", ["manual_rolling", "continuous_conversation"])
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("use_proxy", [False, True])
+@pytest.mark.parametrize("routing", ["direct", "proxy", "bypass", "bypass-all"])
 def test_harness_requests_apply_keepalive_and_preserve_routing(
-    monkeypatch, state, stream, use_proxy
+    monkeypatch, state, stream, routing
 ):
     for name in (
         "HTTP_PROXY",
@@ -98,9 +100,13 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
         "no_proxy",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(google_http, "getproxies", dict)
+    monkeypatch.setattr(httpx_utils, "getproxies", urllib.request.getproxies_environment)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
+    use_proxy = routing == "proxy"
+    accepted_options = google_http._keepalive_socket_options()
+    if not accepted_options:
+        pytest.skip("TCP keepalive is unavailable on this platform")
     connect = sync_backend.SyncBackend.connect_tcp
     sockets = []
     requests = []
@@ -108,15 +114,10 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     def inspect_socket(self, *args, **kwargs):
         connection = connect(self, *args, **kwargs)
         sock = connection.get_extra_info("socket")
-        settings = {"enabled": sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)}
-        idle = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
-        if idle is not None:
-            settings["idle"] = sock.getsockopt(socket.IPPROTO_TCP, idle)
-        for name in ("TCP_KEEPINTVL", "TCP_KEEPCNT"):
-            if hasattr(socket, name):
-                settings[name] = sock.getsockopt(
-                    socket.IPPROTO_TCP, getattr(socket, name)
-                )
+        settings = {
+            (level, option): sock.getsockopt(level, option)
+            for level, option, _ in accepted_options
+        }
         sockets.append(settings)
         return connection
 
@@ -169,11 +170,13 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    if use_proxy:
+    if routing != "direct":
         proxy = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setenv("HTTP_PROXY", proxy)
-        monkeypatch.setenv("NO_PROXY", "")
-        monkeypatch.setattr(google_http, "getproxies", lambda: {"http": proxy})
+        monkeypatch.setenv(
+            "NO_PROXY",
+            "" if use_proxy else ("*" if routing == "bypass-all" else "127.0.0.1"),
+        )
     real_client = genai.Client
     clients = []
 
@@ -239,14 +242,16 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                 )
                 assert response.output_text == f"ACTION{index + 1}"
                 assert response.usage.reasoning_tokens == 1
-        assert sockets and all(bool(s["enabled"]) is not use_proxy for s in sockets)
-        for settings in [] if use_proxy else sockets:
-            if "idle" in settings:
-                assert settings["idle"] == 60
-            if "TCP_KEEPINTVL" in settings:
-                assert settings["TCP_KEEPINTVL"] == 15
-            if "TCP_KEEPCNT" in settings:
-                assert settings["TCP_KEEPCNT"] == 4
+        assert sockets
+        for settings in sockets:
+            assert bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)]) is not use_proxy
+            if not use_proxy:
+                for level, option, expected in accepted_options:
+                    actual = settings[(level, option)]
+                    if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
+                        assert bool(actual) is bool(expected)
+                    else:
+                        assert actual == expected
         assert len(requests) == 2
         for path, headers, body in requests:
             assert path.startswith(
