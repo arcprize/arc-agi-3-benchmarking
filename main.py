@@ -248,6 +248,10 @@ def main() -> None:
     logger.addHandler(file_handler)
     logger.addHandler(stdout_handler)
 
+    # Avoid importing Gemini transport dependencies for other providers.
+    if google_http := sys.modules.get("benchmarking.google_http"):
+        google_http.reset_diagnostics()
+
     # Before any startup work; this also replaces an inherited SIG_IGN.
     signal.signal(signal.SIGINT, handle_shutdown_signal)
     signal.signal(signal.SIGTERM, handle_shutdown_signal)

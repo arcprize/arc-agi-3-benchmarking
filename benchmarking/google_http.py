@@ -18,6 +18,13 @@ from httpx._utils import get_environment_proxies
 logger = logging.getLogger(__name__)
 
 
+def reset_diagnostics() -> None:
+    """Start a new CLI run's diagnostics after its log handlers are attached."""
+    _keepalive_socket_options.cache_clear()
+    _log_live_option_failure.cache_clear()
+    _log_live_settings.cache_clear()
+
+
 @lru_cache(maxsize=128)
 def _log_live_option_failure(
     family: int, option: tuple[int, int], error_number: int | None

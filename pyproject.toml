@@ -11,6 +11,8 @@ dependencies = [
     "certifi>=2026.10.19",
     "dotenv>=0.9.9",
     "google-genai>=2.34.0,<3",
+    # Version-specific transport interfaces: review these together with any
+    # provider SDK upgrade, since all providers share this environment.
     "httpcore==1.0.9",
     "httpx==0.28.1",
     "langchain[openai]>=0.3.27",

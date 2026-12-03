@@ -16,6 +16,49 @@ def clear_anthropic_wif_environment(monkeypatch):
 
 @pytest.mark.unit
 class TestMainCliHelpers:
+    def test_gemini_diagnostics_are_present_after_log_reinitialization(
+        self, monkeypatch, tmp_path
+    ):
+        from benchmarking import google_http
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("sys.argv", ["main.py", "--list-configs"])
+        monkeypatch.setattr(
+            cli_main, "print_requested_resource_lists", lambda *a, **k: True
+        )
+        monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
+        root = logging.getLogger()
+        original_handlers = root.handlers[:]
+        original_level = root.level
+
+        def emit_diagnostics():
+            google_http._keepalive_socket_options()
+            google_http._log_live_settings(2, ("(1, 9, 60)",))
+            google_http._log_live_option_failure(2, (1, 9), 13)
+
+        try:
+            google_http.reset_diagnostics()
+            emit_diagnostics()  # Populate caches before the CLI's file exists.
+            for _ in range(2):
+                try:
+                    cli_main.main()
+                    emit_diagnostics()
+                    emit_diagnostics()
+                    logged = (tmp_path / "logs.log").read_text()
+                    assert (
+                        logged.count("Gemini keepalive candidate socket options") == 1
+                    )
+                    assert logged.count("Gemini applied keepalive socket options") == 1
+                    assert logged.count("Gemini live socket option rejected") == 1
+                finally:
+                    for handler in root.handlers[:]:
+                        if handler not in original_handlers:
+                            root.removeHandler(handler)
+                            handler.close()
+        finally:
+            root.setLevel(original_level)
+            google_http.reset_diagnostics()
+
     def test_build_parser_supports_runtime_flags(self):
         args = cli_main.build_parser().parse_args(["--config", "openai-gpt-5.4-openrouter"])
 

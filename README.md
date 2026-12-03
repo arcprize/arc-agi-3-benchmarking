@@ -117,7 +117,7 @@ system retain the SDK's default proxy transport. Direct connections exempted by
 required. TLS verification uses the same CA context as the SDK, including
 `SSL_CERT_FILE` and `SSL_CERT_DIR`. Configured options, per-family applied
 settings, and setup failures are recorded in the runner's existing `logs.log`
-file.
+file. Diagnostic deduplication resets when the CLI opens a new run log.
 
 6. Or on all games:
 
