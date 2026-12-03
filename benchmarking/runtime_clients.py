@@ -7,7 +7,10 @@ import boto3
 from anthropic import Anthropic as AnthropicClient
 from anthropic import WorkloadIdentityCredentials
 from google import genai as google_genai
+from google.genai import types as google_genai_types
 from openai import OpenAI as OpenAIClient
+
+from .google_http import google_http_client_args
 
 DEFAULT_ANTHROPIC_API_KEY_ENV = "ANTHROPIC_API_KEY"
 DEFAULT_OPENAI_BASE_URL = "https://openrouter.ai/api/v1"
@@ -141,7 +144,12 @@ def build_model_runtime_client(
             config_id=config_id,
             default_api_key_env=DEFAULT_GOOGLE_API_KEY_ENV,
         )
-        return google_genai.Client(api_key=api_key)
+        return google_genai.Client(
+            api_key=api_key,
+            http_options=google_genai_types.HttpOptions(
+                client_args=google_http_client_args(),
+            ),
+        )
 
     raise ValueError(
         f"Model config '{config_id}' uses unsupported runtime "

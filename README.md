@@ -103,6 +103,15 @@ Reasoning tokens are included in output tokens and reported separately.
 Streams that finish without usage metadata are rejected. Existing configs
 without the flag keep using non-streaming `generateContent`.
 
+Both Standard and Provider Adapter harnesses enable TCP keepalive for direct
+Gemini connections, including streaming and non-streaming requests. Where
+supported, probes start after 60 seconds of inactivity, with a 15-second interval
+and a limit of four unanswered probes. Unsupported options fall back to accepted
+settings or operating system defaults. Request timeouts, retry policies,
+continuation handling, and token accounting remain unchanged. Connections using
+an environment or system proxy retain the SDK's default transport to preserve
+proxy routing. No model config changes are required.
+
 6. Or on all games:
 
 ```bash

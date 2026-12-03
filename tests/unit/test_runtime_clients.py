@@ -233,7 +233,9 @@ class TestBuildModelRuntimeClient:
         )
 
         assert isinstance(client, _FakeGoogleGenAIClient)
-        assert client.kwargs == {"api_key": "test-google-key"}
+        assert client.kwargs["api_key"] == "test-google-key"
+        assert client.kwargs["http_options"].api_version is None
+        assert client.kwargs["http_options"].retry_options is None
 
     def test_google_genai_client_uses_default_google_api_key_env(self, monkeypatch):
         monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
@@ -249,7 +251,9 @@ class TestBuildModelRuntimeClient:
             config_id="google-config",
         )
 
-        assert client.kwargs == {"api_key": "test-google-key"}
+        assert client.kwargs["api_key"] == "test-google-key"
+        assert client.kwargs["http_options"].api_version is None
+        assert client.kwargs["http_options"].retry_options is None
 
     def test_missing_google_api_key_raises_config_specific_error(self, monkeypatch):
         monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
