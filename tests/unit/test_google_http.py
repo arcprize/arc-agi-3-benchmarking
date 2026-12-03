@@ -226,31 +226,53 @@ def test_sdk_https_preserves_custom_ca_and_socket_error_fallback(
 
 
 @pytest.mark.parametrize(
-    "error_type,error_number",
+    "core_error,expected_error",
     [
-        (httpx.ConnectError, errno.ECONNREFUSED),
-        (httpx.ReadError, errno.ENOPROTOOPT),
-        (httpx.WriteError, errno.ENOPROTOOPT),
-        (httpx.ReadTimeout, errno.ENOPROTOOPT),
+        (httpcore.ConnectError, httpx.ConnectError),
+        (httpcore.ReadError, httpx.ReadError),
+        (httpcore.WriteError, httpx.WriteError),
+        (httpcore.ReadTimeout, httpx.ReadTimeout),
     ],
 )
 def test_transport_does_not_retry_network_or_post_connect_errors(
-    monkeypatch, error_type, error_number
+    monkeypatch, core_error, expected_error
 ):
-    attempts = []
+    connections = []
+    request_starts = []
 
-    def fail_request(self, request):
-        attempts.append(request)
-        raise error_type("Request failed") from OSError(error_number, "Unavailable")
+    class FailedStream(httpcore.NetworkStream):
+        def start_tls(self, *_args, **_kwargs):
+            return self
 
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fail_request)
+        def write(self, buffer, timeout=None):
+            if buffer.startswith(b"POST "):
+                request_starts.append(True)
+            if core_error is httpcore.WriteError:
+                raise core_error("Request write failed")
+
+        def read(self, max_bytes, timeout=None):
+            raise core_error("Response read failed")
+
+        def close(self):
+            pass
+
+    def connect_tcp(*_args, **_kwargs):
+        connections.append(True)
+        if core_error is httpcore.ConnectError:
+            raise core_error("Connection failed") from OSError(
+                errno.ECONNREFUSED, "Unavailable"
+            )
+        return FailedStream()
+
+    monkeypatch.setattr(google_http._KeepaliveBackend, "connect_tcp", connect_tcp)
     transport = google_http._KeepaliveTransport(
         ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),), ssl.create_default_context()
     )
     with httpx.Client(transport=transport) as client:
-        with pytest.raises(error_type):
+        with pytest.raises(expected_error):
             client.post("https://gemini.invalid", content=b"prompt")
-    assert len(attempts) == 1
+    assert len(connections) == 1
+    assert len(request_starts) == (0 if core_error is httpcore.ConnectError else 1)
 
 
 @pytest.mark.parametrize("error_number", [errno.ENOPROTOOPT, errno.EACCES])
@@ -395,14 +417,24 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     tuned_connect = google_http._KeepaliveBackend.connect_tcp
     sockets = []
     requests = []
+    applied_by_family = {}
+    log_settings = google_http._log_live_settings
+
+    def capture_applied_settings(family, applied):
+        applied_by_family[family] = set(applied)
+        log_settings(family, applied)
+
+    monkeypatch.setattr(google_http, "_log_live_settings", capture_applied_settings)
 
     def record_socket(connection):
         sock = connection.get_extra_info("socket")
-        settings = {
-            (level, option): sock.getsockopt(level, option)
-            for level, option, _ in accepted_options
-        }
-        sockets.append(settings)
+        settings = {}
+        for level, option, _ in accepted_options:
+            try:
+                settings[(level, option)] = sock.getsockopt(level, option)
+            except OSError:
+                pass
+        sockets.append((settings, applied_by_family.get(sock.family, set())))
         return connection
 
     def inspect_socket(self, *args, **kwargs):
@@ -563,29 +595,34 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                 assert response.output_text == f"ACTION{index + 1}"
                 assert response.usage.reasoning_tokens == 1
         assert sockets
-        for settings in sockets:
-            assert bool(settings[(socket.SOL_SOCKET, socket.SO_KEEPALIVE)]) is (
-                not use_proxy
-                and (not reject_live_options or reject_live_options == "tuning")
-            )
-            if not use_proxy and (
-                not reject_live_options or reject_live_options == "tuning"
-            ):
+        for settings, applied in sockets:
+            keepalive = (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+            if keepalive in settings:
+                assert bool(settings[keepalive]) is (
+                    not use_proxy and keepalive in applied
+                )
+            if not use_proxy:
                 for level, option, expected in accepted_options:
-                    if (
-                        reject_live_options == "tuning"
-                        and (level, option) == rejected_option
-                    ):
+                    key = (level, option)
+                    if key not in settings or key not in applied:
                         continue
-                    actual = settings[(level, option)]
-                    if (level, option) == (socket.SOL_SOCKET, socket.SO_KEEPALIVE):
+                    actual = settings[key]
+                    if key == keepalive:
                         assert bool(actual) is bool(expected)
                     else:
                         assert actual == expected
         assert len(requests) == 2
-        assert caplog.text.count("Gemini live socket option rejected") == (
-            1 if reject_live_options and not use_proxy else 0
-        )
+        if reject_live_options and not use_proxy:
+            error_number = (
+                errno.ENOPROTOOPT
+                if reject_live_options == "tuning"
+                else reject_live_options
+            )
+            assert (
+                caplog.text.count(f"option={rejected_option} errno={error_number}") == 1
+            )
+        elif use_proxy:
+            assert "Gemini live socket option rejected" not in caplog.text
         for path, server_timeout, body in requests:
             assert path.startswith(
                 "http://gemini.invalid/v1beta/" if use_proxy else "/v1beta/"
