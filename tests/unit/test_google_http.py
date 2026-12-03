@@ -496,6 +496,8 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     signature = base64.b64encode(b"test-signature").decode()
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(
@@ -637,7 +639,7 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
                 )
                 assert response.output_text == f"ACTION{index + 1}"
                 assert response.usage.reasoning_tokens == 1
-        assert sockets
+        assert len(sockets) == 1
         for settings in sockets:
             keepalive = (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
             assert bool(settings[keepalive]) is (
