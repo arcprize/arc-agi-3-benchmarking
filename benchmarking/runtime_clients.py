@@ -10,8 +10,6 @@ from google import genai as google_genai
 from google.genai import types as google_genai_types
 from openai import OpenAI as OpenAIClient
 
-from .google_http import google_http_client_args
-
 DEFAULT_ANTHROPIC_API_KEY_ENV = "ANTHROPIC_API_KEY"
 DEFAULT_OPENAI_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_OPENAI_API_KEY_ENV = "OPENROUTER_API_KEY"
@@ -139,6 +137,8 @@ def build_model_runtime_client(
         return AnthropicClient(api_key=api_key)
 
     if sdk == "google-genai":
+        from .google_http import google_http_client_args
+
         api_key = _read_required_api_key(
             client_config=client_config,
             config_id=config_id,

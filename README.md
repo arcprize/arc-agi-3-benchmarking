@@ -111,7 +111,8 @@ settings or operating system defaults. Request timeouts, retry policies,
 continuation handling, and token accounting remain unchanged. Connections using
 an environment or system proxy retain the SDK's default proxy transport. Direct
 connections exempted by `NO_PROXY` still receive keepalive settings. No model
-config changes are required.
+config changes are required. The cached socket probe records accepted settings
+and setup failures in the runner's existing `logs.log` file.
 
 6. Or on all games:
 

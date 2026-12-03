@@ -1,3 +1,6 @@
+import builtins
+import importlib
+
 import pytest
 
 from benchmarking import runtime_clients
@@ -31,6 +34,30 @@ class _FakeGoogleGenAIModule:
 
 @pytest.mark.unit
 class TestBuildModelRuntimeClient:
+    def test_non_google_clients_do_not_import_google_transport(self, monkeypatch):
+        original_import = builtins.__import__
+
+        def guarded_import(name, *args, **kwargs):
+            if name.endswith("google_http"):
+                raise ImportError("Gemini transport dependency unavailable")
+            return original_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", guarded_import)
+        importlib.reload(runtime_clients)
+        monkeypatch.setattr(runtime_clients, "OpenAIClient", _FakeOpenAIClient)
+        monkeypatch.setattr(runtime_clients, "AnthropicClient", _FakeAnthropicClient)
+        monkeypatch.setenv("TEST_API_KEY", "test-key")
+        for sdk, expected in (
+            ("openai-python", _FakeOpenAIClient),
+            ("anthropic-python", _FakeAnthropicClient),
+        ):
+            client = runtime_clients.build_model_runtime_client(
+                runtime_config={"sdk": sdk},
+                client_config={"api_key_env": "TEST_API_KEY"},
+                config_id="test-config",
+            )
+            assert isinstance(client, expected)
+
     def test_builds_openai_client_from_runtime_sdk(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
         monkeypatch.setattr(runtime_clients, "OpenAIClient", _FakeOpenAIClient)

@@ -1,7 +1,9 @@
 """Verify keepalive through real SDK sockets for both Gemini harness paths."""
 
 import base64
+import errno
 import json
+import logging
 import socket
 import threading
 import urllib.request
@@ -22,6 +24,42 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("fail_creation", [False, True])
+def test_socket_probe_failures_are_logged_to_disk_once(
+    monkeypatch, tmp_path, fail_creation
+):
+    class Probe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def setsockopt(self, *_args):
+            raise OSError(errno.ENOPROTOOPT, "Unavailable")
+
+    def create_socket(*_args):
+        if fail_creation:
+            raise OSError(errno.EACCES, "Unavailable")
+        return Probe()
+
+    monkeypatch.setattr(socket, "socket", create_socket)
+    path = tmp_path / "logs.log"
+    handler = logging.FileHandler(path)
+    google_http.logger.addHandler(handler)
+    try:
+        assert google_http._keepalive_socket_options() == ()
+        assert google_http._keepalive_socket_options() == ()
+    finally:
+        google_http.logger.removeHandler(handler)
+        handler.close()
+    logged = path.read_text()
+    expected_errno = errno.EACCES if fail_creation else errno.ENOPROTOOPT
+    assert logged.count(f"errno={expected_errno}") == 1
+    if not fail_creation:
+        assert f"option={(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)}" in logged
 
 
 @pytest.mark.parametrize(

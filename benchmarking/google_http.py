@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 from functools import lru_cache
 
 import httpx
 from httpx._utils import get_environment_proxies
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -31,13 +34,25 @@ def _keepalive_socket_options() -> tuple[tuple[int, int, int], ...]:
             for option in candidates:
                 try:
                     probe.setsockopt(*option)
-                except OSError:
+                except OSError as exc:
+                    logger.warning(
+                        "Gemini keepalive socket option rejected: option=%s errno=%s",
+                        option,
+                        exc.errno,
+                    )
                     if option == candidates[0]:
+                        logger.warning("Gemini TCP keepalive is unavailable.")
                         return ()
                 else:
                     accepted.append(option)
-    except OSError:
+    except OSError as exc:
+        logger.warning(
+            "Gemini keepalive socket probe failed: errno=%s; "
+            "using default socket settings.",
+            exc.errno,
+        )
         return ()
+    logger.info("Gemini keepalive accepted socket options: %s", accepted)
     return tuple(accepted)
 
 
