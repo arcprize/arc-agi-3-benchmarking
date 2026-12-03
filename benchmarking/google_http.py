@@ -130,14 +130,16 @@ def google_http_client_args() -> dict[str, object]:
     if any(proxy is not None for proxy in proxies.values()):
         # Supplying a default transport disables automatic proxy setup. Mount
         # direct routes instead, leaving proxy transports SDK-managed.
-        mounts = {
-            pattern: _KeepaliveTransport(options, verify)
-            for pattern, proxy in proxies.items()
-            if proxy is None
-        }
+        direct_patterns = [
+            pattern for pattern, proxy in proxies.items() if proxy is None
+        ]
         # A scheme-specific proxy leaves other schemes direct. The fallback
         # sorts after scheme-specific mounts, but must not replace ALL_PROXY.
         if "all://" not in proxies:
-            mounts["all://"] = _KeepaliveTransport(options, verify)
+            direct_patterns.append("all://")
+        if not direct_patterns:
+            return {"verify": verify}
+        transport = _KeepaliveTransport(options, verify)
+        mounts = dict.fromkeys(direct_patterns, transport)
         return {"verify": verify, "mounts": mounts}
     return {"verify": verify, "transport": _KeepaliveTransport(options, verify)}

@@ -33,6 +33,28 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+def test_direct_proxy_bypass_routes_share_one_connection_pool(monkeypatch):
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {"http": "http://proxy.invalid:8080", "no": "one.invalid,two.invalid"},
+    )
+    with httpx.Client(**google_http.google_http_client_args()) as client:
+        routes = [
+            client._transport_for_url(httpx.URL(url))
+            for url in (
+                "http://one.invalid",
+                "http://two.invalid",
+                "https://other.invalid",
+            )
+        ]
+        assert all(route is routes[0] for route in routes)
+        assert (
+            client._transport_for_url(httpx.URL("http://other.invalid"))
+            is not routes[0]
+        )
+
+
 def test_tuned_pool_retains_httpx_default_connection_limits():
     with (
         httpx.HTTPTransport() as reference,
@@ -409,7 +431,9 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            requests.append((self.path, dict(self.headers), json.loads(body)))
+            requests.append(
+                (self.path, self.headers.get("X-Server-Timeout"), json.loads(body))
+            )
             response = {
                 "candidates": [
                     {
@@ -555,12 +579,12 @@ def test_harness_requests_apply_keepalive_and_preserve_routing(
         assert caplog.text.count("Gemini live socket option rejected") == (
             1 if reject_live_options and not use_proxy else 0
         )
-        for path, headers, body in requests:
+        for path, server_timeout, body in requests:
             assert path.startswith(
                 "http://gemini.invalid/v1beta/" if use_proxy else "/v1beta/"
             )
             assert ("streamGenerateContent" in path) is stream
-            assert headers["X-Server-Timeout"] == "10"
+            assert server_timeout == "10"
             assert body["generationConfig"]["maxOutputTokens"] == 100
             assert "socket_options" not in json.dumps(body)
     finally:
