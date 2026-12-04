@@ -320,3 +320,32 @@ class TestBuildModelRuntimeClient:
             "Model config 'made-up-config' uses unsupported runtime "
             "(sdk='made-up-sdk')."
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("runtime", "env_name"),
+    [
+        ({"sdk": "google-genai"}, "GOOGLE_API_KEY"),
+        ({"sdk": "openai-python"}, "OPENROUTER_API_KEY"),
+        ({"sdk": "openai-python", "adapter_id": "xai.responses.v1"}, "XAI_API_KEY"),
+    ],
+)
+def test_preflight_and_factory_share_default_api_key_environment(
+    monkeypatch, runtime, env_name
+):
+    from benchmarking import google_http
+
+    monkeypatch.setenv(env_name, "test-key")
+    monkeypatch.setattr(google_http, "validate_google_client_settings", lambda: None)
+    monkeypatch.setattr(google_http, "google_http_client_args", lambda: {})
+    monkeypatch.setattr(runtime_clients, "google_genai", _FakeGoogleGenAIModule())
+    monkeypatch.setattr(runtime_clients, "OpenAIClient", _FakeOpenAIClient)
+    config = {
+        "runtime_config": runtime,
+        "client_config": {},
+        "config_id": "test-default",
+    }
+    runtime_clients.validate_model_credentials(**config)
+    client = runtime_clients.build_model_runtime_client(**config)
+    assert client.kwargs["api_key"] == "test-key"

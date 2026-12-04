@@ -2,8 +2,9 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
-from threading import Lock
 from typing import Any, Optional
+
+from filelock import FileLock
 
 RECORDING_SUFFIX = ".recording.jsonl"
 
@@ -19,7 +20,6 @@ class Recorder:
     ) -> None:
         self.guid = self.get_guid(filename) if filename else (guid or str(uuid.uuid4()))
         self.prefix: str = prefix
-        self._append_lock = Lock()
         self._append_broken = False
         recordings_dir = get_recordings_dir()
         self.filename = (
@@ -30,6 +30,9 @@ class Recorder:
                 f"{self.prefix}.{self.guid}{RECORDING_SUFFIX}",
             )
         )
+        canonical_filename = os.path.realpath(self.filename)
+        self._append_lock = FileLock(canonical_filename + ".lock")
+        self._append_journal = canonical_filename + ".pending"
         # Create directory once during initialization
         if recordings_dir:
             os.makedirs(recordings_dir, exist_ok=True)
@@ -45,15 +48,20 @@ class Recorder:
 
         payload = (json.dumps(event) + "\n").encode("utf-8")
         with self._append_lock:
-            if self._append_broken:
+            if self._append_broken or os.path.exists(self._append_journal):
                 raise OSError(
                     "Recording requires repair after a failed append rollback"
                 )
             descriptor = os.open(
                 self.filename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666
             )
+            remove_journal = False
             try:
                 offset = os.lseek(descriptor, 0, os.SEEK_END)
+                # A persistent journal also blocks other instances after a crash
+                # or a rollback failure. Its offset permits explicit repair.
+                with open(self._append_journal, "x", encoding="ascii") as journal:
+                    journal.write(str(offset))
                 try:
                     remaining = memoryview(payload)
                     while remaining:
@@ -66,9 +74,20 @@ class Recorder:
                         os.ftruncate(descriptor, offset)
                     except OSError:
                         self._append_broken = True
+                    else:
+                        remove_journal = True
                     raise
+                else:
+                    remove_journal = True
             finally:
-                os.close(descriptor)
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    self._append_broken = True
+                    raise
+                finally:
+                    if remove_journal and not self._append_broken:
+                        os.unlink(self._append_journal)
 
     def get(self) -> list[dict[str, Any]]:
         """

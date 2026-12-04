@@ -233,8 +233,8 @@ def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
     # while reserving five seconds of the default budget for local writes.
     local_reserve = min(5.0, SHUTDOWN_BUDGET_SECONDS * 0.25)
     closing.join(timeout=max(0.0, SHUTDOWN_BUDGET_SECONDS - local_reserve))
-    scorecard = closed[0] if closed else None
     close_pending = closing.is_alive()
+    scorecard = closed[0] if not close_pending and closed else None
     if close_pending:
         logger.warning("Scorecard close deadline exceeded; attempting local cleanup.")
 

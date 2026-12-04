@@ -330,13 +330,19 @@ def test_failed_partial_append_is_rolled_back_before_retry(
 def test_failed_rollback_blocks_later_appends(temp_recordings_dir, monkeypatch):
     recorder = Recorder(prefix="failed-rollback")
     original_write = os.write
+    original_truncate = os.ftruncate
+    recording_descriptor = None
 
     def partial_write(descriptor, data):
+        nonlocal recording_descriptor
+        recording_descriptor = descriptor
         original_write(descriptor, data[:11])
         raise OSError("injected partial write")
 
-    def failed_truncate(*_args):
-        raise OSError("injected rollback failure")
+    def failed_truncate(descriptor, length):
+        if descriptor == recording_descriptor:
+            raise OSError("injected rollback failure")
+        return original_truncate(descriptor, length)
 
     with monkeypatch.context() as patcher:
         patcher.setattr(os, "write", partial_write)
@@ -349,3 +355,53 @@ def test_failed_rollback_blocks_later_appends(temp_recordings_dir, monkeypatch):
         recorder.record({"event": "retry"})
     with open(recorder.filename, "rb") as stream:
         assert stream.read() == fragment
+    another = Recorder(prefix="same-file", filename=recorder.filename)
+    with pytest.raises(OSError, match="requires repair"):
+        another.record({"event": "another writer"})
+
+
+@pytest.mark.unit
+def test_two_recorders_serialize_append_and_rollback(temp_recordings_dir, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    first = Recorder(prefix="shared-recording")
+    second = Recorder(prefix="same-file", filename=first.filename)
+    first.record({"event": "before"})
+    entered = threading.Event()
+    release = threading.Event()
+    second_entered = threading.Event()
+    original_write = os.write
+    injected = False
+
+    def failing_write(descriptor, data):
+        nonlocal injected
+        if not injected:
+            injected = True
+            original_write(descriptor, data[:11])
+            entered.set()
+            assert release.wait(3)
+            raise OSError("injected append failure")
+        return original_write(descriptor, data)
+
+    def second_write():
+        second_entered.set()
+        second.record({"event": "second writer"})
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(os, "write", failing_write)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            failed = executor.submit(first.record, {"event": "failed writer"})
+            try:
+                assert entered.wait(1)
+                succeeded = executor.submit(second_write)
+                assert second_entered.wait(1)
+                assert not succeeded.done()
+            finally:
+                release.set()
+            with pytest.raises(OSError, match="injected append failure"):
+                failed.result(timeout=3)
+            succeeded.result(timeout=3)
+    assert [event["data"] for event in second.get()] == [
+        {"event": "before"},
+        {"event": "second writer"},
+    ]

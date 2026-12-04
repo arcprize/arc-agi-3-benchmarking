@@ -583,6 +583,30 @@ class TestShutdownSignals:
         assert cli_main.finish_swarm_for_shutdown(swarm) is scorecard
         assert [call.args[0] for call in swarm.cleanup.call_args_list] == [None, scorecard]
 
+    def test_close_result_is_read_after_thread_completion(self, monkeypatch):
+        class CompletingThread:
+            def __init__(self, target, **_kwargs):
+                self.target = target
+                self.finished = False
+
+            def start(self):
+                pass
+
+            def join(self, timeout):
+                pass
+
+            def is_alive(self):
+                if not self.finished:
+                    self.target()
+                    self.finished = True
+                return False
+
+        swarm = MagicMock()
+        monkeypatch.setattr(cli_main.threading, "Thread", CompletingThread)
+        scorecard = cli_main.finish_swarm_for_shutdown(swarm)
+        assert scorecard is swarm.close_scorecard.return_value
+        swarm.cleanup.assert_called_once_with(scorecard)
+
     def test_nested_signal_during_close_is_ignored(self, caplog, monkeypatch):
         swarm = MagicMock()
         swarm.card_id = "card-123"

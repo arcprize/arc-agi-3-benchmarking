@@ -10,6 +10,7 @@ dependencies = [
     "boto3>=1.43.122",
     "certifi>=2026.10.19",
     "dotenv>=0.9.9",
+    "filelock>=3.18,<4",
     "google-genai>=2.34.0,<3",
     # Transport integration supports these minor release lines. Review the
     # bounds with provider SDK upgrades; exact tested versions live in uv.lock.
