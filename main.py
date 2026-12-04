@@ -199,7 +199,7 @@ def resolve_rehydration(
 
 _shutting_down = False
 _swarm: Optional[Swarm] = None
-SHUTDOWN_BUDGET_SECONDS = 20.0
+SHUTDOWN_BUDGET_SECONDS = 45.0
 
 
 def finish_swarm(swarm: Swarm) -> EnvironmentScorecard | None:
@@ -229,8 +229,10 @@ def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
 
     closing = threading.Thread(target=close_remote, name="shutdown-close", daemon=True)
     closing.start()
-    # The default 20-second budget reserves at least five seconds for local writes.
-    closing.join(timeout=SHUTDOWN_BUDGET_SECONDS * 0.75)
+    # Allow an in-flight Toolkit open (HTTP timeout=10) and the close request,
+    # while reserving five seconds of the default budget for local writes.
+    local_reserve = min(5.0, SHUTDOWN_BUDGET_SECONDS * 0.25)
+    closing.join(timeout=max(0.0, SHUTDOWN_BUDGET_SECONDS - local_reserve))
     scorecard = closed[0] if closed else None
     if closing.is_alive():
         logger.warning("Scorecard close deadline exceeded; attempting local cleanup.")

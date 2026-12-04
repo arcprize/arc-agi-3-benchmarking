@@ -105,6 +105,8 @@ class BenchmarkingAgent(Agent):
     ) -> None:
         super().__init__(*args, **kwargs)
         self._rehydration = rehydration
+        self._cleanup_metadata_written = False
+        self._cleanup_summary_written = False
         self._lineage: list[LineageEntry] = []
         if not self.config:
             raise ValueError(
@@ -1553,27 +1555,29 @@ class BenchmarkingAgent(Agent):
     def cleanup(self, *args: Any, **kwargs: Any) -> None:
         with self._cleanup_lock:
             if self._cleanup:
-                now = datetime.now(timezone.utc)
-                self.run_record.ended_at = now
-                self.run_record.duration_seconds = round(
-                    (now - self.run_record.started_at).total_seconds(), 3
-                )
-                if self.exit_reason == ExitReason.REHYDRATION_ERROR:
-                    self.run_record.outcome = "REHYDRATION_ERROR"
-                elif self.state is GameState.WIN:
-                    self.run_record.outcome = "WIN"
-                elif self.state is GameState.GAME_OVER:
-                    self.run_record.outcome = "GAME_OVER"
-                elif self._timed_out:
-                    self.run_record.outcome = "TIMEOUT"
-                elif (
-                    self.exit_reason == ExitReason.ACTION_BUDGET
-                    or self.action_counter >= self.MAX_ACTIONS
-                ):
-                    self.run_record.outcome = "MAX_ACTIONS"
-                self._write_run_meta()
+                if not self._cleanup_metadata_written:
+                    now = datetime.now(timezone.utc)
+                    self.run_record.ended_at = now
+                    self.run_record.duration_seconds = round(
+                        (now - self.run_record.started_at).total_seconds(), 3
+                    )
+                    if self.exit_reason == ExitReason.REHYDRATION_ERROR:
+                        self.run_record.outcome = "REHYDRATION_ERROR"
+                    elif self.state is GameState.WIN:
+                        self.run_record.outcome = "WIN"
+                    elif self.state is GameState.GAME_OVER:
+                        self.run_record.outcome = "GAME_OVER"
+                    elif self._timed_out:
+                        self.run_record.outcome = "TIMEOUT"
+                    elif (
+                        self.exit_reason == ExitReason.ACTION_BUDGET
+                        or self.action_counter >= self.MAX_ACTIONS
+                    ):
+                        self.run_record.outcome = "MAX_ACTIONS"
+                    self._write_run_meta()
+                    self._cleanup_metadata_written = True
 
-                if hasattr(self, "recorder"):
+                if hasattr(self, "recorder") and not self._cleanup_summary_written:
                     summary: dict[str, Any] = {
                         "system_prompt": self._build_system_prompt(),
                     }
@@ -1582,4 +1586,5 @@ class BenchmarkingAgent(Agent):
                         summary["final_conversation_length"] = length
                     summary["total_tokens"] = self.token_counter
                     self.recorder.record(summary)
+                    self._cleanup_summary_written = True
             super().cleanup(*args, **kwargs)

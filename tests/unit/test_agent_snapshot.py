@@ -98,6 +98,9 @@ SESSION = {
     "ROOT_URL",
     "_cleanup",
     "_cleanup_lock",  # rebuilt for each session; never serialized
+    "_cleanup_metadata_written",
+    "_cleanup_summary_written",
+    "_cleanup_scorecard_written",
     "agent_name",
     "arc_env",
     "card_id",

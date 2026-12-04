@@ -72,6 +72,7 @@ class Agent(ABC):
         self.config = config
         self.frames = [FrameData(levels_completed=0)]
         self._cleanup = True
+        self._cleanup_scorecard_written = False
         self._cleanup_lock = RLock()
         if record:
             self.start_recording()
@@ -240,8 +241,9 @@ class Agent(ABC):
         with self._cleanup_lock:
             if self._cleanup:
                 if hasattr(self, "recorder"):
-                    if scorecard:
+                    if scorecard and not self._cleanup_scorecard_written:
                         self.recorder.record(scorecard.get(self.game_id))
+                        self._cleanup_scorecard_written = True
                     logger.info(
                         f"recording for {self.name} is available in {self.recorder.filename}"
                     )

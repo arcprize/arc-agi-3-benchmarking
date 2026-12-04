@@ -1,10 +1,12 @@
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from benchmarking.agent import BenchmarkingAgent
+from benchmarking.base import Agent
 from benchmarking.recording import RunRecord, StepRecord, StepUsage
 from benchmarking.runtime_models import ModelResponse, NormalizedUsage
 
@@ -121,3 +123,43 @@ class TestRecordingModels:
         assert "request_record" not in step_payload
         assert "state_transition" not in step_payload
         assert "continuation" not in step_payload
+
+
+@pytest.mark.unit
+def test_cleanup_retry_does_not_repeat_successful_summary_or_metadata():
+    agent = BenchmarkingAgent.__new__(BenchmarkingAgent)
+    Agent.__init__(
+        agent,
+        card_id="card-1",
+        game_id="game-1",
+        agent_name="test-agent",
+        ROOT_URL="https://example.com",
+        record=False,
+        arc_env=Mock(),
+    )
+    agent._cleanup_metadata_written = False
+    agent._cleanup_summary_written = False
+    agent.run_record = SimpleNamespace(started_at=datetime.now(timezone.utc))
+    agent._write_run_meta = Mock()
+    agent._build_system_prompt = Mock(return_value="test prompt")
+    agent._conversation_length = Mock(return_value=2)
+    agent.token_counter = 0
+    agent.recorder = Mock()
+    agent.recorder.record.side_effect = [None, OSError("scorecard write failed"), None]
+    scorecard = Mock()
+
+    with pytest.raises(OSError, match="scorecard write failed"):
+        agent.cleanup(scorecard)
+    assert agent._cleanup is True
+    assert agent._cleanup_summary_written is True
+    assert agent._cleanup_scorecard_written is False
+    agent.cleanup(scorecard)
+    agent.cleanup(scorecard)
+
+    agent._write_run_meta.assert_called_once()
+    assert agent.recorder.record.call_count == 3
+    records = [call.args[0] for call in agent.recorder.record.call_args_list]
+    assert sum(isinstance(record, dict) for record in records) == 1
+    assert records[1:] == [scorecard.get.return_value, scorecard.get.return_value]
+    assert agent._cleanup is False
+    assert agent._cleanup_scorecard_written is True

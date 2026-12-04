@@ -235,6 +235,27 @@ def test_same_thread_cleanup_reentry_does_not_repeat_agent_cleanup():
 
 
 @pytest.mark.unit
+def test_toolkit_scorecard_open_uses_a_bounded_http_request():
+    from arc_agi import Arcade, OperationMode
+
+    arcade = Arcade.__new__(Arcade)
+    arcade._lock = threading.Lock()
+    arcade._cookie_lock = threading.Lock()
+    arcade._master_cookie_jar = RequestsCookieJar()
+    arcade.operation_mode = OperationMode.ONLINE
+    arcade.arc_base_url = "https://example.com"
+    arcade.arc_api_key = "test-key"
+    arcade.logger = Mock()
+    arcade._session = Mock()
+    arcade._session.cookies = RequestsCookieJar()
+    arcade._session.post.return_value.json.return_value = {"card_id": "card-123"}
+
+    assert arcade.open_scorecard(tags=["test"]) == "card-123"
+    # Shutdown allows this in-flight open to finish before a separate close.
+    assert arcade._session.post.call_args.kwargs["timeout"] == 10
+
+
+@pytest.mark.unit
 class TestSwarmConnectionPreflight:
     def setup_method(self):
         DummyAgent.instances.clear()
