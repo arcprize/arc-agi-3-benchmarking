@@ -95,42 +95,15 @@ Anthropic responses preserve the reported thinking-token count as a breakdown of
 output tokens in both streaming and non-streaming runs, without adding it again
 to token totals or costs.
 
-Gemini `generate_content` configs can enable streaming with `request.stream: true`.
-The runner handles continuation tokens and counts the latest cumulative usage
-within each stream request, then adds reported usage across requests, including
-interrupted ones.
-Reasoning tokens are included in output tokens and reported separately.
-Streams that finish without usage metadata are rejected. Existing configs
-without the flag keep using non-streaming `generateContent`.
-
-Both the Standard and the Provider Adapter harnesses enable TCP keepalive for
-direct Gemini connections via `google-genai`, including streaming and
-non-streaming requests. Where supported, probes start after 60 seconds of
-inactivity, with a 15-second interval and a limit of four unanswered probes.
-Unsupported options fall back to accepted settings or operating system
-defaults. Unsupported or denied live socket options are logged and skipped
-before any HTTP request bytes are sent. Request timeouts, generation retry
-policies, continuation handling, and token accounting remain unchanged.
-Connections routed through a proxy configured by the environment or operating
-system retain the SDK's default proxy transport. Direct connections exempted by
-`NO_PROXY` still receive keepalive settings. No model config changes are
-required. TLS verification uses the same CA context as the SDK, including
-`SSL_CERT_FILE` and `SSL_CERT_DIR`. Configured options, per-family applied
-settings, and setup failures are recorded in the runner's existing `logs.log`
-file. Diagnostic deduplication resets when the CLI opens a new run log. Before
-opening a scorecard, preflight checks CA file loading, CA directory
-permissions, proxy URLs, port ranges, and bypass syntax. Certificates loaded
-from CA directories need OpenSSL-compatible hash entries; remote certificate
-trust and connectivity are verified when connecting. Bypass matching retains
-HTTPX's existing scheme/host/port semantics for shared `NO_PROXY` settings.
-HTTPX ignores paths and related URL components in these rules. Startup
-validation errors exit with status 2.
-
 6. Or on all games:
 
 ```bash
 uv run main.py --config=openai-gpt-5-4-2026-03-05
 ```
+
+7. View your scorecard
+
+When you run a benchmark, a scorecard is saved on the ARC server. If you are logged in, you can browse your saved scorecards at [arcprize.org/scorecards](https://arcprize.org/scorecards).
 
 ## Standard and Provider Adapter harnesses
 
@@ -187,10 +160,38 @@ harness supports controlled comparisons across providers, while the Provider
 Adapter harness measures performance using provider-native context management.
 Their results should be reported separately and clearly labeled.
 
-7. View your scorecard
+## Gemini connections
 
-When you run a benchmark, a scorecard is saved on the ARC server. If you are logged in, you can browse your saved scorecards at [arcprize.org/scorecards](https://arcprize.org/scorecards).
+Gemini `generate_content` configs can enable streaming with `request.stream: true`.
+The runner handles continuation tokens and counts the latest cumulative usage
+within each stream request, then adds reported usage across requests, including
+interrupted ones.
+Reasoning tokens are included in output tokens and reported separately.
+Streams that finish without usage metadata are rejected. Existing configs
+without the flag keep using non-streaming `generateContent`.
 
+Both the Standard and the Provider Adapter harnesses enable TCP keepalive for
+direct Gemini connections via `google-genai`, including streaming and
+non-streaming requests. Where supported, probes start after 60 seconds of
+inactivity, with a 15-second interval and a limit of four unanswered probes.
+Unsupported options fall back to accepted settings or operating system
+defaults. Unsupported or denied live socket options are logged and skipped
+before any HTTP request bytes are sent. Request timeouts, generation retry
+policies, continuation handling, and token accounting remain unchanged.
+Connections routed through a proxy configured by the environment or operating
+system retain the SDK's default proxy transport. Direct connections exempted by
+`NO_PROXY` still receive keepalive settings. No model config changes are
+required. TLS verification uses the same CA context as the SDK, including
+`SSL_CERT_FILE` and `SSL_CERT_DIR`. Configured options, per-family applied
+settings, and setup failures are recorded in the runner's existing `logs.log`
+file. Diagnostic deduplication resets when the CLI opens a new run log. Before
+opening a scorecard, preflight checks CA file loading, CA directory
+permissions, proxy URLs, port ranges, and bypass syntax. Certificates loaded
+from CA directories need OpenSSL-compatible hash entries; remote certificate
+trust and connectivity are verified when connecting. Bypass matching retains
+HTTPX's existing scheme/host/port semantics for shared `NO_PROXY` settings.
+HTTPX ignores paths and related URL components in these rules. CLI startup
+validation errors exit with status 2.
 
 ## Anthropic authentication
 

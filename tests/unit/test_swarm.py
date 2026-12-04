@@ -135,6 +135,7 @@ class TestSwarm:
             patch("benchmarking.swarm.BenchmarkingAgent", DummyAgent),
             patch("benchmarking.swarm.Arcade", FakeArcade),
             patch("benchmarking.swarm.Thread", FakeThread),
+            patch("benchmarking.swarm.validate_model_credentials"),
         ):
             swarm = Swarm(
                 ROOT_URL="https://example.com",
@@ -161,6 +162,86 @@ class TestSwarm:
         assert all(thread.started for thread in FakeThread.instances)
         assert all(thread.joined for thread in FakeThread.instances)
         assert all(agent.cleanup.call_count == 1 for agent in DummyAgent.instances)
+
+
+@pytest.mark.unit
+class TestSwarmConnectionPreflight:
+    def setup_method(self):
+        DummyAgent.instances.clear()
+
+    @pytest.mark.parametrize("entrypoint", ["main", "open_scorecard"])
+    @pytest.mark.parametrize("invalid_setting", ["tls", "proxy"])
+    def test_programmatic_preflight_precedes_remote_state(
+        self, monkeypatch, tmp_path, entrypoint, invalid_setting
+    ):
+        from benchmarking import google_http
+
+        swarm = _make_swarm()
+        swarm.agent_class = swarm_module.BenchmarkingAgent
+        swarm.config = "gemini-test"
+        monkeypatch.setattr(
+            swarm_module,
+            "get_model_config",
+            lambda _id: {
+                "runtime": {"sdk": "google-genai"},
+                "client": {"api_key_env": "TEST_GOOGLE_KEY"},
+            },
+        )
+        monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        monkeypatch.setattr(google_http, "get_environment_proxies", dict)
+        if invalid_setting == "tls":
+            monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "missing"))
+            expected = "SSL_CERT_DIR"
+        else:
+            monkeypatch.setattr(
+                google_http,
+                "get_environment_proxies",
+                lambda: {
+                    "https://": "ftp://proxy.invalid:8080",
+                },
+            )
+            expected = "HTTPS_PROXY"
+        make_environment = Mock()
+        swarm._arc.make = make_environment
+        with pytest.raises(ValueError, match=expected):
+            getattr(swarm, entrypoint)()
+        assert swarm._arc.open_calls == 0
+        make_environment.assert_not_called()
+        assert swarm.card_id is None
+        assert DummyAgent.instances == []
+
+    def test_custom_agent_config_keeps_its_existing_contract(self, monkeypatch):
+        swarm = _make_swarm()
+        swarm.config = "custom-agent-setting"
+
+        def unexpected_config_lookup(*_args):
+            pytest.fail("Custom agents need not use the benchmarking model catalog")
+
+        monkeypatch.setattr(swarm_module, "get_model_config", unexpected_config_lookup)
+        assert swarm.open_scorecard() == "card-123"
+
+    def test_shutdown_during_preflight_prevents_open(self, monkeypatch):
+        swarm = _make_swarm()
+        swarm.agent_class = swarm_module.BenchmarkingAgent
+        swarm.config = "test-config"
+        monkeypatch.setattr(
+            swarm_module,
+            "get_model_config",
+            lambda _id: {
+                "runtime": {"sdk": "google-genai"},
+                "client": {},
+            },
+        )
+        monkeypatch.setattr(
+            swarm_module,
+            "validate_model_credentials",
+            lambda **_kwargs: swarm.request_shutdown(),
+        )
+        assert swarm.main() is None
+        assert swarm._arc.open_calls == 0
+        assert DummyAgent.instances == []
 
 
 def _http_error(status_code: int) -> HTTPError:

@@ -14,7 +14,9 @@ from requests import HTTPError
 
 from .agent import BenchmarkingAgent
 from .base import ExitReason
+from .model_config import get_model_config
 from .rehydration import PreparedRehydration
+from .runtime_clients import validate_model_credentials
 
 if TYPE_CHECKING:
     from .base import Agent
@@ -143,7 +145,17 @@ class Swarm:
     def open_scorecard(self) -> Optional[str]:
         with self._card_lock:
             if not self._shutdown_requested:
-                self.card_id = self._arc.open_scorecard(tags=self.tags)
+                if self.config is not None and issubclass(
+                    self.agent_class, BenchmarkingAgent
+                ):
+                    entry = get_model_config(self.config)
+                    validate_model_credentials(
+                        runtime_config=entry["runtime"],
+                        client_config=entry["client"],
+                        config_id=self.config,
+                    )
+                if not self._shutdown_requested:
+                    self.card_id = self._arc.open_scorecard(tags=self.tags)
             return self.card_id
 
     def request_shutdown(self) -> None:
