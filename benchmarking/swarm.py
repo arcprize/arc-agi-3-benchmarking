@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger()
 DEFAULT_AGENT_NAME = BenchmarkingAgent.__name__.lower()
+# Preserve the model-backed validation contract when the default factory is replaced.
+_MODEL_CONFIG_AGENT_BASE = BenchmarkingAgent
 
 # Stop retrying a failed scorecard close once this much time has passed.
 CLOSE_BUDGET_SECONDS = 15.0
@@ -145,9 +147,12 @@ class Swarm:
     def open_scorecard(self) -> Optional[str]:
         with self._card_lock:
             if not self._shutdown_requested:
-                if self.config is not None and issubclass(
-                    self.agent_class, BenchmarkingAgent
-                ):
+                if issubclass(self.agent_class, _MODEL_CONFIG_AGENT_BASE):
+                    if not self.config:
+                        raise ValueError(
+                            "No model config specified for BenchmarkingAgent; "
+                            "pass config=<config_id>."
+                        )
                     entry = get_model_config(self.config)
                     validate_model_credentials(
                         runtime_config=entry["runtime"],

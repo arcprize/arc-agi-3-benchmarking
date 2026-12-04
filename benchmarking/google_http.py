@@ -178,6 +178,12 @@ def google_http_client_args() -> dict[str, Any]:
         if value is None:
             # NO_PROXY is shared across clients. HTTPX parses and interprets
             # these patterns so transport tuning preserves existing routes.
+            try:
+                httpx.URL(pattern)
+            except (ValueError, httpx.InvalidURL):
+                raise ValueError(
+                    "Invalid NO_PROXY proxy-bypass configuration."
+                ) from None
             continue
         setting = pattern.split(":", 1)[0].upper() + "_PROXY"
         try:

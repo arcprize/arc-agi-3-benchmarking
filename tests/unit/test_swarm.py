@@ -135,7 +135,6 @@ class TestSwarm:
             patch("benchmarking.swarm.BenchmarkingAgent", DummyAgent),
             patch("benchmarking.swarm.Arcade", FakeArcade),
             patch("benchmarking.swarm.Thread", FakeThread),
-            patch("benchmarking.swarm.validate_model_credentials"),
         ):
             swarm = Swarm(
                 ROOT_URL="https://example.com",
@@ -168,6 +167,22 @@ class TestSwarm:
 class TestSwarmConnectionPreflight:
     def setup_method(self):
         DummyAgent.instances.clear()
+
+    @pytest.mark.parametrize("entrypoint", ["main", "open_scorecard"])
+    @pytest.mark.parametrize("config", [None, ""])
+    def test_model_backed_run_requires_config_before_remote_state(
+        self, entrypoint, config
+    ):
+        swarm = _make_swarm()
+        swarm.agent_class = swarm_module.BenchmarkingAgent
+        swarm.config = config
+        make_environment = Mock()
+        swarm._arc.make = make_environment
+        with pytest.raises(ValueError, match="No model config specified"):
+            getattr(swarm, entrypoint)()
+        assert swarm._arc.open_calls == 0
+        make_environment.assert_not_called()
+        assert swarm.card_id is None
 
     @pytest.mark.parametrize("entrypoint", ["main", "open_scorecard"])
     @pytest.mark.parametrize("invalid_setting", ["tls", "proxy"])

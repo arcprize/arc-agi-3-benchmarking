@@ -15,6 +15,7 @@ import ssl
 import subprocess
 import threading
 import time
+import traceback
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -37,6 +38,33 @@ from benchmarking.runtime_registry import build_stateful_runtime_adapter
 from benchmarking.runtime_state import ModelTurnRequest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("entrypoint", ["arguments", "factory"])
+def test_direct_client_bypass_errors_do_not_expose_port_tokens(monkeypatch, entrypoint):
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {
+            "no": "https://example.invalid:proxy-secret",
+        },
+    )
+    monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
+
+    def unexpected_client(*_args, **_kwargs):
+        pytest.fail("Invalid bypass settings must fail before SDK client construction")
+
+    monkeypatch.setattr(runtime_clients.google_genai, "Client", unexpected_client)
+    with pytest.raises(ValueError, match="NO_PROXY") as exc_info:
+        if entrypoint == "arguments":
+            google_http.google_http_client_args()
+        else:
+            runtime_clients.build_model_runtime_client(
+                runtime_config={"sdk": "google-genai"},
+                client_config={"api_key_env": "TEST_GOOGLE_KEY"},
+                config_id="test-config",
+            )
+    assert "proxy-secret" not in "".join(traceback.format_exception(exc_info.value))
 
 
 @pytest.mark.parametrize("active_proxy", [False, True])
