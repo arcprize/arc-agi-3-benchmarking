@@ -228,6 +228,17 @@ def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
     sys.exit(128 + signum)
 
 
+def log_swarm_failure(operation: str, error: Exception) -> None:
+    """Persist useful failure fields without exception URLs, headers, or causes."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    logger.error(
+        "%s failed (exception=%s, http_status=%s)",
+        operation,
+        type(error).__name__,
+        status if isinstance(status, int) else None,
+    )
+
+
 def main() -> None:
     global _swarm
 
@@ -333,7 +344,9 @@ def main() -> None:
         except Exception as exc:
             worker_errors.append(exc)
 
-    agent_thread = threading.Thread(target=run_swarm, daemon=True)  # dies with the main thread
+    agent_thread = threading.Thread(
+        target=run_swarm, daemon=True
+    )  # dies with the main thread
     agent_thread.start()
 
     # A timed join lets signal handlers run promptly on the main thread
@@ -341,16 +354,13 @@ def main() -> None:
         agent_thread.join(timeout=1)
     if worker_errors:
         error = worker_errors[0]
-        logger.error(
-            "Swarm worker failed",
-            exc_info=(type(error), error, error.__traceback__),
-        )
+        log_swarm_failure("Swarm worker", error)
         swarm.request_shutdown()
         try:
             scorecard = swarm.close_scorecard()
             swarm.cleanup(scorecard)
-        except Exception:
-            logger.exception("Cleanup after swarm failure failed")
+        except Exception as cleanup_error:
+            log_swarm_failure("Cleanup after swarm failure", cleanup_error)
         sys.exit(2 if isinstance(error, SwarmPreflightError) else 1)
     if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
         sys.exit(REHYDRATION_EXIT_CODE)

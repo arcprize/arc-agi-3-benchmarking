@@ -66,6 +66,7 @@ class Swarm:
         self.threads = []
         self.agents = []
         self.cleanup_threads = []
+        self._cleaned_agents: set[int] = set()
         self.headers = {
             "X-API-Key": os.getenv("ARC_API_KEY", ""),
             "Accept": "application/json",
@@ -235,6 +236,8 @@ class Swarm:
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
         """Cleanup all agents."""
         for a in self.agents:
-            a.cleanup(scorecard)
+            if id(a) not in self._cleaned_agents:
+                a.cleanup(scorecard)
+                self._cleaned_agents.add(id(a))
         if hasattr(self, "_session"):
             self._session.close()

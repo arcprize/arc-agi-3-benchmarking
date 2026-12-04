@@ -350,7 +350,12 @@ def cli_env(monkeypatch, tmp_path):
 class TestSwarmWorkerErrors:
     @pytest.mark.parametrize(
         ("error_type", "exit_code"),
-        [(cli_main.SwarmPreflightError, 2), (ValueError, 1), (RuntimeError, 1)],
+        [
+            (cli_main.SwarmPreflightError, 2),
+            (ValueError, 1),
+            (RuntimeError, 1),
+            (cli_main.requests.HTTPError, 1),
+        ],
     )
     @pytest.mark.parametrize("cleanup_fails", [False, True])
     def test_worker_failure_is_logged_and_cleaned_up(
@@ -358,9 +363,16 @@ class TestSwarmWorkerErrors:
     ):
         monkeypatch.setattr("sys.argv", ["main.py", "-g", "ls20", "-c", "cfg"])
         monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
-        cli_env.return_value.main.side_effect = error_type("worker validation failed")
+        failure = error_type("https://user:worker-secret@host.invalid/?key=token")
+        failure.__cause__ = RuntimeError("cause-secret")
+        if isinstance(failure, cli_main.requests.HTTPError):
+            failure.response = cli_main.requests.Response()
+            failure.response.status_code = 429
+        cli_env.return_value.main.side_effect = failure
         if cleanup_fails:
-            cli_env.return_value.cleanup.side_effect = RuntimeError("cleanup failed")
+            cleanup_error = RuntimeError("cleanup-secret")
+            cleanup_error.__cause__ = RuntimeError("cleanup-cause-secret")
+            cli_env.return_value.cleanup.side_effect = cleanup_error
         root = logging.getLogger()
         original_handlers = root.handlers[:]
         original_level = root.level
@@ -374,7 +386,14 @@ class TestSwarmWorkerErrors:
             cli_env.return_value.cleanup.assert_called_once_with(
                 cli_env.return_value.close_scorecard.return_value
             )
-            assert "worker validation failed" in (tmp_path / "logs.log").read_text()
+            logged = (tmp_path / "logs.log").read_text()
+            assert f"Swarm worker failed (exception={error_type.__name__}" in logged
+            assert "secret" not in logged
+            assert "host.invalid" not in logged
+            if isinstance(failure, cli_main.requests.HTTPError):
+                assert "http_status=429" in logged
+            if cleanup_fails:
+                assert "Cleanup after swarm failure failed" in logged
         finally:
             for handler in root.handlers[:]:
                 if handler not in original_handlers:

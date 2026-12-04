@@ -164,6 +164,25 @@ class TestSwarm:
 
 
 @pytest.mark.unit
+def test_cleanup_retry_skips_agents_that_already_finished():
+    swarm = _make_swarm()
+    first, second, third = Mock(), Mock(), Mock()
+    second.cleanup.side_effect = [RuntimeError("cleanup failed"), None]
+    swarm.agents = [first, second, third]
+    scorecard = Mock()
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        swarm.cleanup(scorecard)
+    first.cleanup.assert_called_once_with(scorecard)
+    third.cleanup.assert_not_called()
+
+    swarm.cleanup(scorecard)
+    swarm.cleanup(scorecard)
+    first.cleanup.assert_called_once_with(scorecard)
+    assert second.cleanup.call_count == 2
+    third.cleanup.assert_called_once_with(scorecard)
+
+
+@pytest.mark.unit
 class TestSwarmConnectionPreflight:
     def setup_method(self):
         DummyAgent.instances.clear()
