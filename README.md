@@ -121,7 +121,9 @@ file. Diagnostic deduplication resets when the CLI opens a new run log. Before
 opening a scorecard, preflight checks CA file loading, CA directory
 permissions, proxy URLs, port ranges, and bypass syntax. Certificates loaded
 from CA directories need OpenSSL-compatible hash entries; remote certificate
-trust and connectivity are verified when connecting. Startup validation errors
+trust and connectivity are verified when connecting. Bypass rules accept host
+patterns with optional schemes and ports; paths, query strings, fragments, and
+credentials are rejected because HTTPX ignores them. Startup validation errors
 exit with status 2.
 
 6. Or on all games:

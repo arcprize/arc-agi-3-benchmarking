@@ -39,6 +39,25 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+def test_client_setup_leaves_proxy_transport_construction_to_sdk(monkeypatch):
+    monkeypatch.setattr(
+        httpx_utils,
+        "getproxies",
+        lambda: {
+            "https": "https://proxy.invalid:8080",
+            "no": "example.invalid",
+        },
+    )
+
+    def unexpected_transport(*_args, **_kwargs):
+        pytest.fail("Client arguments must not construct throwaway proxy transports")
+
+    monkeypatch.setattr(httpx, "HTTPTransport", unexpected_transport)
+    args = google_http.google_http_client_args()
+    for transport in set(args["mounts"].values()):
+        transport.close()
+
+
 def test_proxy_bypass_wildcard_keeps_direct_transport(monkeypatch):
     monkeypatch.setattr(
         httpx_utils,
@@ -102,6 +121,13 @@ def test_missing_socks_support_names_setting_without_url(monkeypatch):
         "https://",
         "all://",
         "https://:443",
+        "https://proxy.invalid/private",
+        "https://proxy.invalid/",
+        "https://proxy.invalid?proxy-secret",
+        "https://proxy.invalid#proxy-secret",
+        "https://proxy-secret@proxy.invalid",
+        "proxy.invalid/path",
+        "10.0.0.0/8",
     ],
 )
 def test_invalid_proxy_bypass_fails_without_exposing_its_value(

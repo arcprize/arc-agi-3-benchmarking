@@ -8,8 +8,10 @@ import os
 import socket
 import ssl
 from collections.abc import Iterable
+from contextlib import ExitStack
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 
 import certifi
 import httpcore
@@ -177,6 +179,15 @@ def google_http_client_args() -> dict[str, Any]:
         if value is None:
             try:
                 bypass = httpx.URL(pattern)
+                components = urlsplit(pattern)
+                if (
+                    components.path
+                    or "?" in pattern
+                    or "#" in pattern
+                    or components.username is not None
+                    or components.password is not None
+                ):
+                    raise ValueError("Ignored bypass URL components")
                 if not bypass.host:
                     raise ValueError("Missing bypass host")
                 port = bypass.port
@@ -194,12 +205,6 @@ def google_http_client_args() -> dict[str, Any]:
                 raise ValueError("Missing proxy host")
             if proxy.url.port is not None and not 1 <= proxy.url.port <= 65535:
                 raise ValueError("Proxy port outside the valid range")
-            with httpx.HTTPTransport(proxy=proxy, verify=verify):
-                pass
-        except ImportError:
-            raise ValueError(
-                f"{setting} requires optional SOCKS proxy support (socksio)."
-            ) from None
         except (ValueError, OSError, httpx.InvalidURL):
             raise ValueError(f"Invalid {setting} proxy URL or configuration.") from None
     if any(proxy is not None for proxy in proxies.values()):
@@ -229,8 +234,29 @@ def google_http_client_args() -> dict[str, Any]:
 def validate_google_client_settings() -> None:
     """Validate TLS, proxy URLs, and bypass patterns without network requests."""
     args = google_http_client_args()
-    try:
-        with httpx.Client(**args):
-            pass
-    except (ValueError, httpx.InvalidURL):
-        raise ValueError("Invalid NO_PROXY proxy-bypass configuration.") from None
+    with ExitStack() as cleanup:
+        transports = [args.get("transport"), *args.get("mounts", {}).values()]
+        for transport in {item for item in transports if item is not None}:
+            cleanup.callback(transport.close)
+        for pattern, value in get_environment_proxies().items():
+            if value is None:
+                continue
+            setting = pattern.split(":", 1)[0].upper() + "_PROXY"
+            try:
+                with httpx.HTTPTransport(proxy=value, verify=args.get("verify", True)):
+                    pass
+            except ImportError:
+                raise ValueError(
+                    f"{setting} requires optional SOCKS proxy support (socksio)."
+                ) from None
+            except (ValueError, OSError, httpx.InvalidURL):
+                raise ValueError(
+                    f"Invalid {setting} proxy URL or configuration."
+                ) from None
+        try:
+            # Proxy transports were checked above; only validate the actual
+            # client arguments and bypass mounts here, without building them again.
+            with httpx.Client(trust_env=False, **args):
+                pass
+        except (ValueError, httpx.InvalidURL):
+            raise ValueError("Invalid NO_PROXY proxy-bypass configuration.") from None
