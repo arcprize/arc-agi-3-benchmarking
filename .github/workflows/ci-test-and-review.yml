@@ -156,6 +156,8 @@ jobs:
         uses: openai/codex-action@bdf19a4a223ec2549a3e2274a0cf61556bc07675 # v1.13
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          # Keep the CLI and proxy on the last verified package release.
+          codex-version: "0.173.0"
           # Defaults kept on purpose: the action rejects actors without write
           # access, and its drop-sudo strategy and API proxy keep the key out of
           # Codex's reach.
