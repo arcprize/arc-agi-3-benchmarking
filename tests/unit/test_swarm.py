@@ -2,7 +2,7 @@ import logging
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import requests
@@ -164,22 +164,31 @@ class TestSwarm:
 
 
 @pytest.mark.unit
-def test_cleanup_retry_skips_agents_that_already_finished():
+@pytest.mark.parametrize("persistent_failure", [False, True])
+def test_cleanup_failure_does_not_block_later_agents(caplog, persistent_failure):
     swarm = _make_swarm()
     first, second, third = Mock(), Mock(), Mock()
-    second.cleanup.side_effect = [RuntimeError("cleanup failed"), None]
+    failure = RuntimeError("cleanup-secret")
+    failure.__cause__ = RuntimeError("cleanup-cause-secret")
+    second.cleanup.side_effect = failure if persistent_failure else [failure, None]
     swarm.agents = [first, second, third]
     scorecard = Mock()
-    with pytest.raises(RuntimeError, match="cleanup failed"):
+    with pytest.raises(RuntimeError, match="Cleanup failed for 1 resource"):
         swarm.cleanup(scorecard)
     first.cleanup.assert_called_once_with(scorecard)
-    third.cleanup.assert_not_called()
+    third.cleanup.assert_called_once_with(scorecard)
 
-    swarm.cleanup(scorecard)
-    swarm.cleanup(scorecard)
+    if persistent_failure:
+        with pytest.raises(RuntimeError, match="Cleanup failed for 1 resource"):
+            swarm.cleanup(scorecard)
+    else:
+        swarm.cleanup(scorecard)
+        swarm.cleanup(scorecard)
     first.cleanup.assert_called_once_with(scorecard)
     assert second.cleanup.call_count == 2
     third.cleanup.assert_called_once_with(scorecard)
+    assert "Agent 2 cleanup failed (exception=RuntimeError" in caplog.text
+    assert "secret" not in caplog.text
 
 
 @pytest.mark.unit
@@ -326,6 +335,31 @@ class TestSwarmCloseScorecard:
     def _info_logs(self, caplog):
         caplog.set_level(logging.INFO)
 
+    @pytest.mark.parametrize("status", [404, 500])
+    def test_close_and_existence_errors_do_not_log_raw_exceptions(
+        self, monkeypatch, caplog, status
+    ):
+        error = _http_error(status)
+        error.args = ("https://user:close-secret@host.invalid/?key=token",)
+        error.__cause__ = RuntimeError("close-cause-secret")
+        swarm = _swarm_with_agents([_ExitAgent(ExitReason.API_ERROR)], error)
+        lookup_error = requests.RequestException("lookup-secret")
+        session = Mock()
+        session.get.side_effect = lookup_error
+        monkeypatch.setattr(
+            requests,
+            "Session",
+            lambda: MagicMock(
+                __enter__=Mock(return_value=session), __exit__=Mock(return_value=False)
+            ),
+        )
+        assert swarm.close_scorecard() is None
+        assert "secret" not in caplog.text
+        assert "host.invalid" not in caplog.text
+        assert f"http_status={status}" in caplog.text
+        if status == 404:
+            assert "Scorecard existence check failed" in caplog.text
+
     def test_idle_closed_scorecard_reclassifies_only_api_error_agents(self, caplog):
         api_agent = _ExitAgent(ExitReason.API_ERROR)
         win_agent = _ExitAgent(ExitReason.GAME_WIN)
@@ -349,7 +383,7 @@ class TestSwarmCloseScorecard:
             swarm.close_scorecard()
 
         assert api_agent.exit_reason is ExitReason.API_ERROR
-        assert _outcome_lines(caplog) == ["SHUTDOWN: close failed for card-123: HTTPError: "]
+        assert _outcome_lines(caplog) == ["SHUTDOWN: scorecard close failed (exception=HTTPError, http_status=404)"]
 
     def test_non_404_error_reraises_without_existence_check(self, caplog):
         api_agent = _ExitAgent(ExitReason.API_ERROR)
@@ -474,7 +508,7 @@ class TestSwarmShutdown:
         assert swarm.close_scorecard() is None
 
         assert len(swarm._arc.close_calls) == 3  # first attempt plus two retries
-        assert _outcome_lines(caplog) == ["SHUTDOWN: close failed for card-123: Timeout: slow"]
+        assert _outcome_lines(caplog) == ["SHUTDOWN: scorecard close failed (exception=Timeout, http_status=None)"]
 
     def test_close_uses_fresh_agent_cookies(self):
         swarm = _make_swarm()

@@ -32,7 +32,7 @@ from benchmarking.rehydration import (
     prepare_rehydration,
 )
 from benchmarking.runtime_clients import validate_model_credentials
-from benchmarking.swarm import SwarmPreflightError
+from benchmarking.swarm import SwarmPreflightError, log_swarm_failure
 
 logger = logging.getLogger()
 
@@ -226,17 +226,6 @@ def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
             logger.info(f"View your scorecard online: {scorecard_url}")
 
     sys.exit(128 + signum)
-
-
-def log_swarm_failure(operation: str, error: Exception) -> None:
-    """Persist useful failure fields without exception URLs, headers, or causes."""
-    status = getattr(getattr(error, "response", None), "status_code", None)
-    logger.error(
-        "%s failed (exception=%s, http_status=%s)",
-        operation,
-        type(error).__name__,
-        status if isinstance(status, int) else None,
-    )
 
 
 def main() -> None:

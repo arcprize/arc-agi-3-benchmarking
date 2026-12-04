@@ -30,6 +30,17 @@ _MODEL_CONFIG_AGENT_BASE = BenchmarkingAgent
 CLOSE_BUDGET_SECONDS = 15.0
 
 
+def log_swarm_failure(operation: str, error: Exception) -> None:
+    """Persist useful failure fields without exception URLs, headers, or causes."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    logger.error(
+        "%s failed (exception=%s, http_status=%s)",
+        operation,
+        type(error).__name__,
+        status if isinstance(status, int) else None,
+    )
+
+
 class SwarmPreflightError(ValueError):
     """A model configuration or provider setting failed before scorecard creation."""
 
@@ -182,8 +193,8 @@ class Swarm:
                 session.headers.update(self.headers)
                 response = session.get(f"{self.ROOT_URL}/api/v3/scorecards/{card_id}", timeout=10)
                 return 199 < response.status_code < 300
-        except requests.RequestException:
-            logger.exception("HTTPError encountered on check for closed scorecard.")
+        except requests.RequestException as exc:
+            log_swarm_failure("Scorecard existence check", exc)
 
         return False
 
@@ -207,6 +218,7 @@ class Swarm:
                 self._arc._master_cookie_jar.update(self.agents[-1].arc_env._master_cookie_jar)
 
         deadline = time.monotonic() + CLOSE_BUDGET_SECONDS
+        error: Exception = TimeoutError("Scorecard close budget exhausted")
         for delay in (0, 1, 2):  # first attempt, then two retries
             if time.monotonic() + delay > deadline:
                 break
@@ -223,21 +235,34 @@ class Swarm:
                             agent.exit_reason = ExitReason.SCORECARD_CLOSED
                     logger.info(f"SHUTDOWN: closed scorecard {card_id} (closed by server)")
                     return None
-                error: Exception = ex
+                error = ex
             except Exception as ex:
                 error = ex
 
-        logger.error("Exception encountered on scorecard close. Swarm exit reason API_ERROR.", exc_info=error)
         for agent in self.agents:
             agent.exit_reason = ExitReason.API_ERROR
-        logger.error(f"SHUTDOWN: close failed for {card_id}: {type(error).__name__}: {error}")
+        log_swarm_failure("SHUTDOWN: scorecard close", error)
         return None
 
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
-        """Cleanup all agents."""
-        for a in self.agents:
+        """Attempt every pending cleanup and report failures without raw exceptions."""
+        failures = 0
+        for index, a in enumerate(self.agents, start=1):
             if id(a) not in self._cleaned_agents:
-                a.cleanup(scorecard)
-                self._cleaned_agents.add(id(a))
+                try:
+                    a.cleanup(scorecard)
+                except Exception as exc:
+                    log_swarm_failure(f"Agent {index} cleanup", exc)
+                    failures += 1
+                else:
+                    self._cleaned_agents.add(id(a))
         if hasattr(self, "_session"):
-            self._session.close()
+            try:
+                self._session.close()
+            except Exception as exc:
+                log_swarm_failure("Swarm session cleanup", exc)
+                failures += 1
+        if failures:
+            raise RuntimeError(
+                f"Cleanup failed for {failures} resource(s); see logs.log"
+            )
