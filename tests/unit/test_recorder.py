@@ -327,7 +327,9 @@ def test_failed_partial_append_is_rolled_back_before_retry(
 
 
 @pytest.mark.unit
-def test_failed_rollback_blocks_later_appends(temp_recordings_dir, monkeypatch):
+def test_failed_rollback_is_recovered_by_another_writer(
+    temp_recordings_dir, monkeypatch
+):
     recorder = Recorder(prefix="failed-rollback")
     original_write = os.write
     original_truncate = os.ftruncate
@@ -349,15 +351,13 @@ def test_failed_rollback_blocks_later_appends(temp_recordings_dir, monkeypatch):
         patcher.setattr(os, "ftruncate", failed_truncate)
         with pytest.raises(OSError, match="injected partial write"):
             recorder.record({"event": "first"})
-    with open(recorder.filename, "rb") as stream:
-        fragment = stream.read()
-    with pytest.raises(OSError, match="requires repair"):
-        recorder.record({"event": "retry"})
-    with open(recorder.filename, "rb") as stream:
-        assert stream.read() == fragment
     another = Recorder(prefix="same-file", filename=recorder.filename)
-    with pytest.raises(OSError, match="requires repair"):
-        another.record({"event": "another writer"})
+    another.record({"event": "another writer"})
+    recorder.record({"event": "retry"})
+    assert [event["data"] for event in another.get()] == [
+        {"event": "another writer"},
+        {"event": "retry"},
+    ]
 
 
 @pytest.mark.unit

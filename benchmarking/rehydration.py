@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, FilePath, model_validator
 
 from .base import Agent
 from .model_config import get_model_config
+from .recorder import recover_recording
 from .recording import StepUsage
 from .runtime_state import SERVER_RUNTIME_STATE, RuntimeState, harness_commit_sha
 
@@ -282,6 +283,10 @@ def parse_toolkit_recording(path: str | os.PathLike[str]) -> list[RecordedStep]:
     Lines whose ``data`` has no ``action_input`` object are skipped as
     non-action events. Anything else malformed raises ``RehydrationError``.
     """
+    try:
+        recover_recording(path)
+    except OSError as error:
+        raise RehydrationError("Unable to recover an interrupted recording append.") from error
     steps: list[RecordedStep] = []
     with open(path, encoding="utf-8") as f:
         for line_number, line in enumerate(f, start=1):

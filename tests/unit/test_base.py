@@ -312,3 +312,40 @@ def test_late_scorecard_is_recorded_after_local_cleanup():
     agent.cleanup(scorecard)
     agent.cleanup(scorecard)
     agent.recorder.record.assert_called_once_with(scorecard.get.return_value)
+
+
+@pytest.mark.unit
+def test_shutdown_stops_new_actions_and_finalization_waits_for_the_turn():
+    frame = _frame(GameState.NOT_FINISHED)
+    env = _FakeEnv(frame, frame)
+    agent = _TestAgent(env)
+    entered = threading.Event()
+    release = threading.Event()
+    cleanup_entered = threading.Event()
+
+    def prediction(*_args):
+        entered.set()
+        assert release.wait(3)
+        return GameAction.ACTION1
+
+    def finalize():
+        cleanup_entered.set()
+        agent.cleanup()
+
+    agent._resolve_action = prediction
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        running = executor.submit(agent.main)
+        try:
+            assert entered.wait(1)
+            agent.request_shutdown()
+            cleanup = executor.submit(finalize)
+            assert cleanup_entered.wait(1)
+            assert not cleanup.done()
+            assert agent._cleanup is True
+        finally:
+            release.set()
+        running.result(timeout=3)
+        cleanup.result(timeout=3)
+    assert env.actions == []
+    assert agent.exit_reason == ExitReason.SHUTDOWN
+    assert agent._cleanup is False

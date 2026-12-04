@@ -102,6 +102,7 @@ SESSION = {
     "_cleanup_summary_written",
     "_cleanup_scorecard_written",
     "_cleanup_exit_reason",
+    "_shutdown_requested",
     "agent_name",
     "arc_env",
     "card_id",

@@ -499,3 +499,21 @@ class TestPrepareRehydration:
         with pytest.raises(RehydrationError, match="no time budget left"):
             self._prepare(tmp_path, snapshot, [_step_event(3)])
 
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("complete_tail", [False, True])
+def test_rehydration_recovers_an_interrupted_recording_append(tmp_path, complete_tail):
+    path = _write_jsonl(tmp_path / "interrupted.recording.jsonl", [_event()])
+    offset = path.stat().st_size
+    tail = (
+        json.dumps(_event("ACTION2")).encode() + b"\n" if complete_tail else b'{"data":'
+    )
+    with path.open("ab") as stream:
+        stream.write(tail)
+    pending = Path(str(path.resolve()) + ".pending")
+    pending.write_text(str(offset))
+    steps = parse_toolkit_recording(path)
+    assert len(steps) == (2 if complete_tail else 1)
+    assert not pending.exists()
+    assert len(path.read_text().splitlines()) == len(steps)

@@ -879,6 +879,9 @@ class BenchmarkingAgent(Agent):
         logger.info(f"{self.game_id} - Replaying {snapshot.step} recorded steps.")
         frame: FrameData | None = None
         for number, recorded in enumerate(prepared.steps, start=1):
+            if self._shutdown_requested:
+                self.exit_reason = ExitReason.SHUTDOWN
+                return
             self._pending_action_reasoning = dict(recorded.reasoning)
             frame = self.take_action(recorded.game_action())
             if frame is None:
@@ -903,12 +906,17 @@ class BenchmarkingAgent(Agent):
 
     def main(self) -> None:
         if self._rehydration is not None:
-            try:
-                self._rehydrate(self._rehydration)
-            except Exception:
-                self.exit_reason = ExitReason.REHYDRATION_ERROR
-                self.cleanup()
-                raise
+            with self._cleanup_lock:
+                try:
+                    self._rehydrate(self._rehydration)
+                except Exception:
+                    if self._shutdown_requested:
+                        self.exit_reason = ExitReason.SHUTDOWN
+                        self.cleanup()
+                        return
+                    self.exit_reason = ExitReason.REHYDRATION_ERROR
+                    self.cleanup()
+                    raise
         super().main()
 
     def _after_action(self, frame: Optional[FrameData]) -> None:
@@ -1583,6 +1591,7 @@ class BenchmarkingAgent(Agent):
                         ExitReason.API_ERROR,
                         ExitReason.AGENT_ERROR,
                         ExitReason.SCORECARD_CLOSED,
+                        ExitReason.SHUTDOWN,
                     }:
                         self.run_record.outcome = cleanup_reason.value
                     self._write_run_meta()

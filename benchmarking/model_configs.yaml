@@ -42,7 +42,7 @@
       trigger_tokens: 175_000
   client:
     base_url: "https://api.x.ai/v1"
-    api_key_env: "XAI_API_KEY"
+    # api_key_env defaults to XAI_API_KEY.
   request:
     model: "grok-4.7"
     max_output_tokens: 128_000
@@ -149,7 +149,7 @@
     state: "manual_rolling"
   client:
     base_url: "https://openrouter.ai/api/v1"
-    api_key_env: "OPENROUTER_API_KEY"
+    # api_key_env defaults to OPENROUTER_API_KEY.
   request:
     model: "openai/gpt-5.4"
     max_completion_tokens: 1_000_000
@@ -340,8 +340,7 @@
     sdk: "google-genai"
     api: "generate_content"
     state: "manual_rolling"
-  client:
-    api_key_env: "GOOGLE_API_KEY"
+  client: {}  # Defaults to GOOGLE_API_KEY.
   request:
     model: "gemini-4-argon"
     thinking_config:

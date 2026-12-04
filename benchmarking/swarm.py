@@ -112,6 +112,8 @@ class Swarm:
         # create all the agents
         extra_kwargs = {"rehydration": self.rehydration} if self.rehydration else {}
         for i in range(len(self.GAMES)):
+            if self._shutdown_requested:
+                return None
             g = self.GAMES[i % len(self.GAMES)]
             a = self.agent_class(
                 card_id=card_id,
@@ -124,6 +126,9 @@ class Swarm:
                 **extra_kwargs,
             )
             self.agents.append(a)
+            if self._shutdown_requested:
+                self.request_shutdown()
+                return None
 
         # create all the threads
         for a in self.agents:
@@ -132,11 +137,15 @@ class Swarm:
             self.threads.append(thread)
 
         # start all the threads
+        started_threads = []
         for t in self.threads:
+            if self._shutdown_requested:
+                break
             t.start()
+            started_threads.append(t)
 
         # wait for all agent to finish
-        for t in self.threads:
+        for t in started_threads:
             t.join()
 
         # all agents are now done
@@ -190,6 +199,13 @@ class Swarm:
 
     def request_shutdown(self) -> None:
         self._shutdown_requested = True
+        for agent in self.agents:
+            stop = getattr(agent, "request_shutdown", None)
+            if callable(stop):
+                try:
+                    stop()
+                except Exception as error:
+                    log_swarm_failure("Agent shutdown request", error)
 
     def _scorecard_exists(self, card_id: str) -> bool:
         try:
