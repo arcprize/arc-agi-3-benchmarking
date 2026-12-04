@@ -39,6 +39,22 @@ from benchmarking.runtime_state import ModelTurnRequest
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("active_proxy", [False, True])
+def test_proxy_bypass_root_slash_matches_host(monkeypatch, active_proxy):
+    proxies = {"no": "https://example.invalid/"}
+    if active_proxy:
+        proxies["https"] = "http://proxy.invalid:8080"
+    monkeypatch.setattr(httpx_utils, "getproxies", lambda: proxies)
+    google_http.validate_google_client_settings()
+    with httpx.Client(**google_http.google_http_client_args()) as client:
+        routes = [
+            client._transport_for_url(httpx.URL(url))
+            for url in ("https://example.invalid/", "https://example.invalid/other")
+        ]
+        assert isinstance(routes[0], google_http._KeepaliveTransport)
+        assert routes[0] is routes[1]
+
+
 def test_client_setup_leaves_proxy_transport_construction_to_sdk(monkeypatch):
     monkeypatch.setattr(
         httpx_utils,
@@ -122,7 +138,6 @@ def test_missing_socks_support_names_setting_without_url(monkeypatch):
         "all://",
         "https://:443",
         "https://proxy.invalid/private",
-        "https://proxy.invalid/",
         "https://proxy.invalid?proxy-secret",
         "https://proxy.invalid#proxy-secret",
         "https://proxy-secret@proxy.invalid",

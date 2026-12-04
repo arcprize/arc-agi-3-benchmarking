@@ -122,9 +122,9 @@ opening a scorecard, preflight checks CA file loading, CA directory
 permissions, proxy URLs, port ranges, and bypass syntax. Certificates loaded
 from CA directories need OpenSSL-compatible hash entries; remote certificate
 trust and connectivity are verified when connecting. Bypass rules accept host
-patterns with optional schemes and ports; paths, query strings, fragments, and
-credentials are rejected because HTTPX ignores them. Startup validation errors
-exit with status 2.
+patterns with optional schemes, ports, and a trailing `/`. Other paths, query
+strings, fragments, and credentials are rejected because HTTPX ignores them.
+Startup validation errors exit with status 2.
 
 6. Or on all games:
 

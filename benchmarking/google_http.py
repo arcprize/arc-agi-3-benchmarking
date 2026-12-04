@@ -181,7 +181,7 @@ def google_http_client_args() -> dict[str, Any]:
                 bypass = httpx.URL(pattern)
                 components = urlsplit(pattern)
                 if (
-                    components.path
+                    bypass.path not in ("", "/")
                     or "?" in pattern
                     or "#" in pattern
                     or components.username is not None
