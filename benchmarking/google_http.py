@@ -153,7 +153,7 @@ def google_tls_context() -> ssl.SSLContext:
                 "CA directories."
             )
     # Match the SDK's API-key TLS defaults, including both CA environment
-    # settings, and share this context with its proxy and async clients.
+    # settings, and share this context with its synchronous direct and proxy clients.
     try:
         return ssl.create_default_context(
             cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),

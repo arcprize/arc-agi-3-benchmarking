@@ -324,12 +324,26 @@ def main() -> None:
         rehydration=rehydration,
     )
     _swarm = swarm
-    agent_thread = threading.Thread(target=swarm.main, daemon=True)  # dies with the main thread
+    worker_errors: list[Exception] = []
+
+    def run_swarm() -> None:
+        try:
+            swarm.main()
+        except Exception as exc:
+            worker_errors.append(exc)
+
+    agent_thread = threading.Thread(target=run_swarm, daemon=True)  # dies with the main thread
     agent_thread.start()
 
     # A timed join lets signal handlers run promptly on the main thread
     while agent_thread.is_alive():
         agent_thread.join(timeout=1)
+    if worker_errors:
+        error = worker_errors[0]
+        if isinstance(error, ValueError):
+            logger.error("%s", error)
+            sys.exit(2)
+        raise error
     if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
         sys.exit(REHYDRATION_EXIT_CODE)
 
