@@ -234,7 +234,8 @@ def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
     local_reserve = min(5.0, SHUTDOWN_BUDGET_SECONDS * 0.25)
     closing.join(timeout=max(0.0, SHUTDOWN_BUDGET_SECONDS - local_reserve))
     scorecard = closed[0] if closed else None
-    if closing.is_alive():
+    close_pending = closing.is_alive()
+    if close_pending:
         logger.warning("Scorecard close deadline exceeded; attempting local cleanup.")
 
     def cleanup_local() -> None:
@@ -242,8 +243,18 @@ def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
             swarm.cleanup(scorecard)
         except Exception as error:
             log_swarm_failure("Agent cleanup", error)
+        if close_pending:
+            closing.join(timeout=max(0.0, deadline - time.monotonic()))
+            if not closing.is_alive():
+                late_scorecard = closed[0] if closed else None
+                try:
+                    swarm.cleanup(late_scorecard)
+                except Exception as error:
+                    log_swarm_failure("Late scorecard cleanup", error)
 
-    cleanup = threading.Thread(target=cleanup_local, name="shutdown-cleanup", daemon=True)
+    cleanup = threading.Thread(
+        target=cleanup_local, name="shutdown-cleanup", daemon=True
+    )
     cleanup.start()
     cleanup.join(timeout=max(0.0, deadline - time.monotonic()))
     if cleanup.is_alive():
@@ -251,7 +262,7 @@ def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
             "Shutdown recovery exceeded %.1f seconds; exiting.",
             SHUTDOWN_BUDGET_SECONDS,
         )
-    return scorecard
+    return closed[0] if not closing.is_alive() and closed else scorecard
 
 
 def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:

@@ -2,6 +2,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Any, Optional
 
 RECORDING_SUFFIX = ".recording.jsonl"
@@ -18,6 +19,8 @@ class Recorder:
     ) -> None:
         self.guid = self.get_guid(filename) if filename else (guid or str(uuid.uuid4()))
         self.prefix: str = prefix
+        self._append_lock = Lock()
+        self._append_broken = False
         recordings_dir = get_recordings_dir()
         self.filename = (
             os.path.join(recordings_dir, filename)
@@ -40,9 +43,32 @@ class Recorder:
         event["timestamp"] = datetime.now(timezone.utc).isoformat()
         event["data"] = data
 
-        with open(self.filename, "a", encoding="utf-8") as f:
-            json.dump(event, f)
-            f.write("\n")
+        payload = (json.dumps(event) + "\n").encode("utf-8")
+        with self._append_lock:
+            if self._append_broken:
+                raise OSError(
+                    "Recording requires repair after a failed append rollback"
+                )
+            descriptor = os.open(
+                self.filename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666
+            )
+            try:
+                offset = os.lseek(descriptor, 0, os.SEEK_END)
+                try:
+                    remaining = memoryview(payload)
+                    while remaining:
+                        written = os.write(descriptor, remaining)
+                        if written <= 0:
+                            raise OSError("Recording append made no progress")
+                        remaining = remaining[written:]
+                except BaseException:
+                    try:
+                        os.ftruncate(descriptor, offset)
+                    except OSError:
+                        self._append_broken = True
+                    raise
+            finally:
+                os.close(descriptor)
 
     def get(self) -> list[dict[str, Any]]:
         """

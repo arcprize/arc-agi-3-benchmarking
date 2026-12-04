@@ -239,11 +239,15 @@ class Agent(ABC):
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
         """Called after main loop is finished."""
         with self._cleanup_lock:
+            if (
+                hasattr(self, "recorder")
+                and scorecard
+                and not self._cleanup_scorecard_written
+            ):
+                self.recorder.record(scorecard.get(self.game_id))
+                self._cleanup_scorecard_written = True
             if self._cleanup:
                 if hasattr(self, "recorder"):
-                    if scorecard and not self._cleanup_scorecard_written:
-                        self.recorder.record(scorecard.get(self.game_id))
-                        self._cleanup_scorecard_written = True
                     logger.info(
                         f"recording for {self.name} is available in {self.recorder.filename}"
                     )

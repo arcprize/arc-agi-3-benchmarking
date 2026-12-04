@@ -2,7 +2,7 @@ import logging
 import signal
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -563,6 +563,25 @@ class TestShutdownSignals:
         finally:
             release.set()
             assert finished.wait(1)
+
+    def test_shutdown_applies_a_late_scorecard_after_local_cleanup(self, monkeypatch):
+        swarm = MagicMock()
+        release_close = threading.Event()
+        scorecard = Mock()
+
+        def close_remote():
+            assert release_close.wait(2)
+            return scorecard
+
+        def cleanup_local(card):
+            if card is None:
+                release_close.set()
+
+        swarm.close_scorecard.side_effect = close_remote
+        swarm.cleanup.side_effect = cleanup_local
+        monkeypatch.setattr(cli_main, "SHUTDOWN_BUDGET_SECONDS", 0.2)
+        assert cli_main.finish_swarm_for_shutdown(swarm) is scorecard
+        assert [call.args[0] for call in swarm.cleanup.call_args_list] == [None, scorecard]
 
     def test_nested_signal_during_close_is_ignored(self, caplog, monkeypatch):
         swarm = MagicMock()

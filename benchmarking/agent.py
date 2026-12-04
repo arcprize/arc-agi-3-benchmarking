@@ -107,6 +107,7 @@ class BenchmarkingAgent(Agent):
         self._rehydration = rehydration
         self._cleanup_metadata_written = False
         self._cleanup_summary_written = False
+        self._cleanup_exit_reason: ExitReason | None = None
         self._lineage: list[LineageEntry] = []
         if not self.config:
             raise ValueError(
@@ -1554,14 +1555,18 @@ class BenchmarkingAgent(Agent):
 
     def cleanup(self, *args: Any, **kwargs: Any) -> None:
         with self._cleanup_lock:
-            if self._cleanup:
-                if not self._cleanup_metadata_written:
+            cleanup_reason = self.exit_reason
+            if self._cleanup or self._cleanup_exit_reason != cleanup_reason:
+                if (
+                    not self._cleanup_metadata_written
+                    or self._cleanup_exit_reason != cleanup_reason
+                ):
                     now = datetime.now(timezone.utc)
                     self.run_record.ended_at = now
                     self.run_record.duration_seconds = round(
                         (now - self.run_record.started_at).total_seconds(), 3
                     )
-                    if self.exit_reason == ExitReason.REHYDRATION_ERROR:
+                    if cleanup_reason == ExitReason.REHYDRATION_ERROR:
                         self.run_record.outcome = "REHYDRATION_ERROR"
                     elif self.state is GameState.WIN:
                         self.run_record.outcome = "WIN"
@@ -1570,12 +1575,19 @@ class BenchmarkingAgent(Agent):
                     elif self._timed_out:
                         self.run_record.outcome = "TIMEOUT"
                     elif (
-                        self.exit_reason == ExitReason.ACTION_BUDGET
+                        cleanup_reason == ExitReason.ACTION_BUDGET
                         or self.action_counter >= self.MAX_ACTIONS
                     ):
                         self.run_record.outcome = "MAX_ACTIONS"
+                    elif cleanup_reason in {
+                        ExitReason.API_ERROR,
+                        ExitReason.AGENT_ERROR,
+                        ExitReason.SCORECARD_CLOSED,
+                    }:
+                        self.run_record.outcome = cleanup_reason.value
                     self._write_run_meta()
                     self._cleanup_metadata_written = True
+                    self._cleanup_exit_reason = cleanup_reason
 
                 if hasattr(self, "recorder") and not self._cleanup_summary_written:
                     summary: dict[str, Any] = {

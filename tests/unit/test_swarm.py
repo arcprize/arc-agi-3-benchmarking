@@ -256,6 +256,19 @@ def test_toolkit_scorecard_open_uses_a_bounded_http_request():
 
 
 @pytest.mark.unit
+def test_late_scorecard_and_updated_reason_revisit_finalized_agents():
+    swarm = _make_swarm()
+    agent = Mock(exit_reason=ExitReason.API_ERROR)
+    swarm.agents = [agent]
+    swarm.cleanup(None)
+    agent.exit_reason = ExitReason.SCORECARD_CLOSED
+    scorecard = Mock()
+    swarm.cleanup(scorecard)
+    swarm.cleanup(scorecard)
+    assert [call.args[0] for call in agent.cleanup.call_args_list] == [None, scorecard]
+
+
+@pytest.mark.unit
 class TestSwarmConnectionPreflight:
     def setup_method(self):
         DummyAgent.instances.clear()

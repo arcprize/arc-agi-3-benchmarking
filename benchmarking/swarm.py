@@ -78,6 +78,8 @@ class Swarm:
         self.agents = []
         self.cleanup_threads = []
         self._cleaned_agents: set[int] = set()
+        self._scorecard_cleaned_agents: set[int] = set()
+        self._cleanup_exit_reasons: dict[int, ExitReason] = {}
         self._cleanup_lock = RLock()
         self._cleanup_active = False
         self.headers = {
@@ -242,7 +244,8 @@ class Swarm:
                 error = ex
 
         for agent in self.agents:
-            agent.exit_reason = ExitReason.API_ERROR
+            if agent.exit_reason == ExitReason.UNKNOWN:
+                agent.exit_reason = ExitReason.API_ERROR
         log_swarm_failure("SHUTDOWN: scorecard close", error)
         return None
 
@@ -261,7 +264,12 @@ class Swarm:
         """Attempt every pending cleanup and report failures without raw exceptions."""
         failures = 0
         for index, a in enumerate(self.agents, start=1):
-            if id(a) not in self._cleaned_agents:
+            cleanup_reason = a.exit_reason
+            if (
+                id(a) not in self._cleaned_agents
+                or (scorecard is not None and id(a) not in self._scorecard_cleaned_agents)
+                or self._cleanup_exit_reasons.get(id(a)) != cleanup_reason
+            ):
                 try:
                     a.cleanup(scorecard)
                 except Exception as exc:
@@ -269,6 +277,9 @@ class Swarm:
                     failures += 1
                 else:
                     self._cleaned_agents.add(id(a))
+                    self._cleanup_exit_reasons[id(a)] = cleanup_reason
+                    if scorecard is not None:
+                        self._scorecard_cleaned_agents.add(id(a))
         if hasattr(self, "_session"):
             try:
                 self._session.close()

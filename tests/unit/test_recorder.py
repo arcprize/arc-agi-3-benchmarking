@@ -297,3 +297,55 @@ class TestRecorderErrorHandling:
 
         events = recorder.get()
         assert len(events) == 5
+
+
+@pytest.mark.unit
+def test_failed_partial_append_is_rolled_back_before_retry(
+    temp_recordings_dir, monkeypatch
+):
+    recorder = Recorder(prefix="partial-write")
+    recorder.record({"event": "before"})
+    with open(recorder.filename, "rb") as stream:
+        before = stream.read()
+    original_write = os.write
+
+    def partial_write(descriptor, data):
+        original_write(descriptor, data[:11])
+        raise OSError("injected partial write")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(os, "write", partial_write)
+        with pytest.raises(OSError, match="injected partial write"):
+            recorder.record({"event": "retry"})
+    with open(recorder.filename, "rb") as stream:
+        assert stream.read() == before
+    recorder.record({"event": "retry"})
+    assert [event["data"] for event in recorder.get()] == [
+        {"event": "before"},
+        {"event": "retry"},
+    ]
+
+
+@pytest.mark.unit
+def test_failed_rollback_blocks_later_appends(temp_recordings_dir, monkeypatch):
+    recorder = Recorder(prefix="failed-rollback")
+    original_write = os.write
+
+    def partial_write(descriptor, data):
+        original_write(descriptor, data[:11])
+        raise OSError("injected partial write")
+
+    def failed_truncate(*_args):
+        raise OSError("injected rollback failure")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(os, "write", partial_write)
+        patcher.setattr(os, "ftruncate", failed_truncate)
+        with pytest.raises(OSError, match="injected partial write"):
+            recorder.record({"event": "first"})
+    with open(recorder.filename, "rb") as stream:
+        fragment = stream.read()
+    with pytest.raises(OSError, match="requires repair"):
+        recorder.record({"event": "retry"})
+    with open(recorder.filename, "rb") as stream:
+        assert stream.read() == fragment

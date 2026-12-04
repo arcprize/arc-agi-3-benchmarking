@@ -298,3 +298,17 @@ def test_agent_cleanup_serializes_direct_and_swarm_callers():
         first.result(timeout=3)
         second.result(timeout=3)
     agent.recorder.record.assert_called_once()
+
+
+@pytest.mark.unit
+def test_late_scorecard_is_recorded_after_local_cleanup():
+    frame = _frame(GameState.NOT_FINISHED)
+    agent = _TestAgent(_FakeEnv(frame, frame))
+    agent.recorder = Mock()
+    agent.cleanup(None)
+    assert agent._cleanup is False
+    agent.recorder.record.assert_not_called()
+    scorecard = Mock()
+    agent.cleanup(scorecard)
+    agent.cleanup(scorecard)
+    agent.recorder.record.assert_called_once_with(scorecard.get.return_value)
