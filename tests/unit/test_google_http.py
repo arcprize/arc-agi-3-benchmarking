@@ -40,6 +40,53 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("active_proxy", [False, True])
+@pytest.mark.parametrize(
+    "bypass",
+    [
+        "https://",
+        "all://",
+        "https://:443",
+        "https://example.invalid/",
+        "https://example.invalid/private",
+        "https://example.invalid?query",
+        "https://example.invalid#fragment",
+        "https://user:password@example.invalid",
+        "example.invalid/path",
+        "10.0.0.0/8",
+        "https://example.invalid:0",
+        "https://example.invalid:65536",
+    ],
+)
+def test_shared_bypass_settings_keep_httpx_routing(monkeypatch, active_proxy, bypass):
+    proxies = {"no": bypass}
+    if active_proxy:
+        proxies["https"] = "http://proxy.invalid:8080"
+    monkeypatch.setattr(httpx_utils, "getproxies", lambda: proxies)
+    urls = [
+        httpx.URL(value)
+        for value in (
+            "https://generativelanguage.googleapis.com",
+            "https://example.invalid/other",
+            "https://10.0.0.0",
+            "https://10.1.2.3",
+            "http://example.invalid",
+        )
+    ]
+    with httpx.Client() as reference:
+        expected = [
+            isinstance(reference._transport_for_url(url)._pool, httpcore.HTTPProxy)
+            for url in urls
+        ]
+    google_http.validate_google_client_settings()
+    with httpx.Client(**google_http.google_http_client_args()) as tuned:
+        actual = [
+            isinstance(tuned._transport_for_url(url)._pool, httpcore.HTTPProxy)
+            for url in urls
+        ]
+    assert actual == expected
+
+
+@pytest.mark.parametrize("active_proxy", [False, True])
 def test_proxy_bypass_root_slash_matches_host(monkeypatch, active_proxy):
     proxies = {"no": "https://example.invalid/"}
     if active_proxy:
@@ -132,17 +179,7 @@ def test_missing_socks_support_names_setting_without_url(monkeypatch):
     "value",
     [
         "https://proxy-secret@proxy.invalid:bad-port",
-        "https://proxy-secret@proxy.invalid:0",
-        "https://proxy-secret@proxy.invalid:65536",
-        "https://",
-        "all://",
-        "https://:443",
-        "https://proxy.invalid/private",
-        "https://proxy.invalid?proxy-secret",
-        "https://proxy.invalid#proxy-secret",
-        "https://proxy-secret@proxy.invalid",
-        "proxy.invalid/path",
-        "10.0.0.0/8",
+        "https://[invalid-address]",
     ],
 )
 def test_invalid_proxy_bypass_fails_without_exposing_its_value(

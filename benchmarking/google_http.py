@@ -11,7 +11,6 @@ from collections.abc import Iterable
 from contextlib import ExitStack
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlsplit
 
 import certifi
 import httpcore
@@ -177,26 +176,8 @@ def google_http_client_args() -> dict[str, Any]:
     proxies = get_environment_proxies()
     for pattern, value in proxies.items():
         if value is None:
-            try:
-                bypass = httpx.URL(pattern)
-                components = urlsplit(pattern)
-                if (
-                    bypass.path not in ("", "/")
-                    or "?" in pattern
-                    or "#" in pattern
-                    or components.username is not None
-                    or components.password is not None
-                ):
-                    raise ValueError("Ignored bypass URL components")
-                if not bypass.host:
-                    raise ValueError("Missing bypass host")
-                port = bypass.port
-                if port is not None and not 1 <= port <= 65535:
-                    raise ValueError("Bypass port outside the valid range")
-            except (ValueError, httpx.InvalidURL):
-                raise ValueError(
-                    "Invalid NO_PROXY proxy-bypass configuration."
-                ) from None
+            # NO_PROXY is shared across clients. HTTPX parses and interprets
+            # these patterns so transport tuning preserves existing routes.
             continue
         setting = pattern.split(":", 1)[0].upper() + "_PROXY"
         try:
