@@ -1,3 +1,7 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 from arcengine import ActionInput, FrameData, FrameDataRaw, GameAction, GameState
@@ -245,3 +249,52 @@ class TestAgentExitReason:
 
         # Failure happened while submitting the action to the ARC API.
         assert agent.exit_reason is ExitReason.API_ERROR
+
+
+@pytest.mark.unit
+def test_cleanup_recording_failure_remains_retryable():
+    frame = _frame(GameState.NOT_FINISHED)
+    agent = _TestAgent(_FakeEnv(frame, frame))
+    agent.recorder = Mock()
+    agent.recorder.record.side_effect = [OSError("recording failed"), None]
+    scorecard = Mock()
+    with pytest.raises(OSError, match="recording failed"):
+        agent.cleanup(scorecard)
+    assert agent._cleanup is True
+
+    agent.cleanup(scorecard)
+    agent.cleanup(scorecard)
+    assert agent._cleanup is False
+    assert agent.recorder.record.call_count == 2
+    agent.recorder.record.assert_called_with(scorecard.get.return_value)
+
+
+@pytest.mark.unit
+def test_agent_cleanup_serializes_direct_and_swarm_callers():
+    frame = _frame(GameState.NOT_FINISHED)
+    agent = _TestAgent(_FakeEnv(frame, frame))
+    agent.recorder = Mock()
+    entered = threading.Event()
+    release = threading.Event()
+    second_entered = threading.Event()
+
+    def record(_data):
+        entered.set()
+        assert release.wait(3)
+
+    def second_cleanup():
+        second_entered.set()
+        agent.cleanup(Mock())
+
+    agent.recorder.record.side_effect = record
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(agent.cleanup, Mock())
+        try:
+            assert entered.wait(1)
+            second = executor.submit(second_cleanup)
+            assert second_entered.wait(1)
+        finally:
+            release.set()
+        first.result(timeout=3)
+        second.result(timeout=3)
+    agent.recorder.record.assert_called_once()

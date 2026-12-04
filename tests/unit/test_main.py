@@ -555,7 +555,11 @@ class TestShutdownSignals:
                 cli_main.handle_shutdown_signal(signal.SIGTERM, None)
             assert exc_info.value.code == 143
             assert not finished.is_set()
-            assert "Shutdown recovery exceeded" in caplog.text
+            if stalled_step == "close_scorecard":
+                assert "Scorecard close deadline exceeded" in caplog.text
+                swarm.cleanup.assert_called_once_with(None)
+            else:
+                assert "Shutdown recovery exceeded" in caplog.text
         finally:
             release.set()
             assert finished.wait(1)

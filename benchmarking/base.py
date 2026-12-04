@@ -4,6 +4,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 from enum import Enum
+from threading import RLock
 from typing import Optional
 
 from arc_agi import EnvironmentWrapper
@@ -71,6 +72,7 @@ class Agent(ABC):
         self.config = config
         self.frames = [FrameData(levels_completed=0)]
         self._cleanup = True
+        self._cleanup_lock = RLock()
         if record:
             self.start_recording()
         self.headers = {
@@ -235,22 +237,24 @@ class Agent(ABC):
 
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
         """Called after main loop is finished."""
-        if self._cleanup:
-            self._cleanup = False  # only cleanup once per agent
-            if hasattr(self, "recorder"):
-                if scorecard:
-                    self.recorder.record(scorecard.get(self.game_id))
-                logger.info(
-                    f"recording for {self.name} is available in {self.recorder.filename}"
-                )
-            if self.action_counter >= self.MAX_ACTIONS:
-                logger.info(
-                    f"Exiting: agent reached MAX_ACTIONS of {self.MAX_ACTIONS}, took {self.seconds} seconds ({self.fps} average fps)"
-                )
-            else:
-                logger.info(
-                    f"Finishing: agent took {self.action_counter} actions, took {self.seconds} seconds ({self.fps} average fps)"
-                )
+        with self._cleanup_lock:
+            if self._cleanup:
+                if hasattr(self, "recorder"):
+                    if scorecard:
+                        self.recorder.record(scorecard.get(self.game_id))
+                    logger.info(
+                        f"recording for {self.name} is available in {self.recorder.filename}"
+                    )
+                if self.action_counter >= self.MAX_ACTIONS:
+                    logger.info(
+                        f"Exiting: agent reached MAX_ACTIONS of {self.MAX_ACTIONS}, took {self.seconds} seconds ({self.fps} average fps)"
+                    )
+                else:
+                    logger.info(
+                        f"Finishing: agent took {self.action_counter} actions, took {self.seconds} seconds ({self.fps} average fps)"
+                    )
+
+                self._cleanup = False  # Failed recording writes must remain retryable.
 
     @abstractmethod
     def is_done(self, frames: list[FrameData], latest_frame: FrameData) -> bool:

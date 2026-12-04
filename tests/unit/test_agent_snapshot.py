@@ -97,6 +97,7 @@ FROM_CONFIG = {
 SESSION = {
     "ROOT_URL",
     "_cleanup",
+    "_cleanup_lock",  # rebuilt for each session; never serialized
     "agent_name",
     "arc_env",
     "card_id",

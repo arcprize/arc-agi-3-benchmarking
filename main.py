@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from types import FrameType
 from typing import Optional
 from urllib.parse import urlparse
@@ -216,22 +217,39 @@ def finish_swarm(swarm: Swarm) -> EnvironmentScorecard | None:
 
 
 def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
-    """Bound signal recovery even if a callback or a lock owner stalls."""
-    result: list[EnvironmentScorecard | None] = []
-    recovery = threading.Thread(
-        target=lambda: result.append(finish_swarm(swarm)),
-        name="shutdown-recovery",
-        daemon=True,
-    )
-    recovery.start()
-    recovery.join(timeout=SHUTDOWN_BUDGET_SECONDS)
-    if recovery.is_alive():
+    """Reserve local cleanup time even when the remote close or its lock stalls."""
+    deadline = time.monotonic() + SHUTDOWN_BUDGET_SECONDS
+    closed: list[EnvironmentScorecard | None] = []
+
+    def close_remote() -> None:
+        try:
+            closed.append(swarm.close_scorecard())
+        except Exception as error:
+            log_swarm_failure("Scorecard close", error)
+
+    closing = threading.Thread(target=close_remote, name="shutdown-close", daemon=True)
+    closing.start()
+    # The default 20-second budget reserves at least five seconds for local writes.
+    closing.join(timeout=SHUTDOWN_BUDGET_SECONDS * 0.75)
+    scorecard = closed[0] if closed else None
+    if closing.is_alive():
+        logger.warning("Scorecard close deadline exceeded; attempting local cleanup.")
+
+    def cleanup_local() -> None:
+        try:
+            swarm.cleanup(scorecard)
+        except Exception as error:
+            log_swarm_failure("Agent cleanup", error)
+
+    cleanup = threading.Thread(target=cleanup_local, name="shutdown-cleanup", daemon=True)
+    cleanup.start()
+    cleanup.join(timeout=max(0.0, deadline - time.monotonic()))
+    if cleanup.is_alive():
         logger.warning(
             "Shutdown recovery exceeded %.1f seconds; exiting.",
             SHUTDOWN_BUDGET_SECONDS,
         )
-        return None
-    return result[0] if result else None
+    return scorecard
 
 
 def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
