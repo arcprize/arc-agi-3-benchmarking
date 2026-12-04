@@ -103,6 +103,13 @@ Reasoning tokens are included in output tokens and reported separately.
 Streams that finish without usage metadata are rejected. Existing configs
 without the flag keep using non-streaming `generateContent`.
 
+Both harnesses enable TCP keepalive for synchronous native Gemini connections,
+including streaming and non-streaming calls. Supported socket options use a
+60-second idle interval, 15-second probe interval, and four unanswered probes.
+Unsupported options are omitted after a local socket check. Existing TLS CA
+settings are preserved. If an HTTP, HTTPS, or ALL proxy is configured, the SDK's
+default transport is retained. No model config changes are required.
+
 6. Or on all games:
 
 ```bash

@@ -1,0 +1,295 @@
+"""Verify keepalive through real SDK sockets for both Gemini harness paths."""
+
+import base64
+import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import httpcore._backends.sync as sync_backend
+import pytest
+from google import genai
+
+from benchmarking import google_http, runtime_clients
+from benchmarking.runtime_adapters import build_model_runtime_adapter
+from benchmarking.runtime_models import Message, ModelRequest
+from benchmarking.runtime_registry import build_stateful_runtime_adapter
+from benchmarking.runtime_state import ModelTurnRequest
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def clear_keepalive_cache():
+    cached = google_http._keepalive_socket_options
+    cached.cache_clear()
+    yield
+    cached.cache_clear()
+
+
+@pytest.mark.parametrize("idle_name", ["TCP_KEEPIDLE", "TCP_KEEPALIVE", None])
+def test_keepalive_options_support_platform_socket_constants(monkeypatch, idle_name):
+    class Probe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def setsockopt(self, *_args):
+            pass
+
+    constants = {
+        "SOL_SOCKET": 1,
+        "SO_KEEPALIVE": 2,
+        "IPPROTO_TCP": 3,
+        "AF_INET": 4,
+        "SOCK_STREAM": 5,
+        "socket": lambda *_: Probe(),
+    }
+    expected = [(1, 2, 1)]
+    if idle_name:
+        constants.update({idle_name: 6, "TCP_KEEPINTVL": 7, "TCP_KEEPCNT": 8})
+        expected += [(3, 6, 60), (3, 7, 15), (3, 8, 4)]
+    monkeypatch.setattr(google_http, "socket", SimpleNamespace(**constants))
+
+    assert google_http._keepalive_socket_options() == tuple(expected)
+
+
+@pytest.mark.parametrize("reject_keepalive", [False, True])
+def test_rejected_socket_options_do_not_break_client_setup(
+    monkeypatch, reject_keepalive
+):
+    class Probe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def setsockopt(self, level, option, value):
+            if reject_keepalive or level == socket.IPPROTO_TCP:
+                raise OSError("Unsupported socket option")
+
+    monkeypatch.setattr(socket, "socket", lambda *_: Probe())
+    expected = (
+        () if reject_keepalive else ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),)
+    )
+    assert google_http._keepalive_socket_options() == expected
+    if reject_keepalive:
+        monkeypatch.setattr(google_http, "getproxies", dict)
+        assert google_http.google_http_client_args() == {}
+
+
+@pytest.mark.parametrize("state", ["manual_rolling", "continuous_conversation"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("use_proxy", [False, True])
+def test_harness_requests_apply_keepalive_and_preserve_routing(
+    monkeypatch, state, stream, use_proxy
+):
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(google_http, "getproxies", dict)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
+    connect = sync_backend.SyncBackend.connect_tcp
+    sockets = []
+    requests = []
+
+    def inspect_socket(self, *args, **kwargs):
+        connection = connect(self, *args, **kwargs)
+        sock = connection.get_extra_info("socket")
+        settings = {"enabled": sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)}
+        idle = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+        if idle is not None:
+            settings["idle"] = sock.getsockopt(socket.IPPROTO_TCP, idle)
+        for name in ("TCP_KEEPINTVL", "TCP_KEEPCNT"):
+            if hasattr(socket, name):
+                settings[name] = sock.getsockopt(
+                    socket.IPPROTO_TCP, getattr(socket, name)
+                )
+        sockets.append(settings)
+        return connection
+
+    monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", inspect_socket)
+    signature = base64.b64encode(b"test-signature").decode()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(
+                (self.path, self.headers.get("X-Server-Timeout"), json.loads(body))
+            )
+            response = {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "text": "plan",
+                                    "thought": True,
+                                    "thoughtSignature": signature,
+                                },
+                                {"text": f"ACTION{len(requests)}"},
+                            ],
+                        },
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 2,
+                    "candidatesTokenCount": 1,
+                    "thoughtsTokenCount": 1,
+                    "totalTokenCount": 4,
+                },
+            }
+            payload = json.dumps(response)
+            content_type = "application/json"
+            if stream:
+                payload = f"data: {payload}\n\n"
+                content_type = "text/event-stream"
+            data = payload.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    if use_proxy:
+        proxy = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+        monkeypatch.setenv("NO_PROXY", "")
+        monkeypatch.setattr(google_http, "getproxies", lambda: {"http": proxy})
+    real_client = genai.Client
+    clients = []
+
+    def create_client(**kwargs):
+        kwargs["http_options"].base_url = (
+            "http://gemini.invalid"
+            if use_proxy
+            else f"http://127.0.0.1:{server.server_port}"
+        )
+        client = real_client(**kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(runtime_clients.google_genai, "Client", create_client)
+    runtime_config = {"sdk": "google-genai", "api": "generate_content", "state": state}
+    request_config = {
+        "model": "models/test-model",
+        "stream": stream,
+        "max_output_tokens": 100,
+        "thinking_config": {"include_thoughts": True},
+        "http_options": {"timeout": 10000},
+    }
+    try:
+        client = runtime_clients.build_model_runtime_client(
+            runtime_config=runtime_config,
+            client_config={"api_key_env": "TEST_GOOGLE_KEY"},
+            config_id="test-gemini",
+        )
+        model = build_model_runtime_adapter(
+            client=client,
+            runtime_config=runtime_config,
+            config_id="test-gemini",
+        )
+        if state == "continuous_conversation":
+            adapter = build_stateful_runtime_adapter(
+                model_adapter=model,
+                runtime_config=runtime_config,
+                config_id="test-gemini",
+            )
+            previous = adapter.initial_state()
+            for index in range(2):
+                turn = adapter.invoke_turn(
+                    ModelTurnRequest(
+                        system_prompt="system",
+                        new_messages=[Message(role="user", content="frame")],
+                        request_config=request_config,
+                        previous_state=previous,
+                    )
+                )
+                assert turn.response.output_text == f"ACTION{index + 1}"
+                assert turn.response.usage.reasoning_tokens == 1
+                previous = turn.state
+            replay = requests[1][2]["contents"][1]
+            assert replay["role"] == "model"
+            assert replay["parts"][0]["thoughtSignature"] == signature
+        else:
+            for index in range(2):
+                response = model.invoke(
+                    ModelRequest(
+                        messages=[Message(role="user", content="frame")],
+                        request_config=request_config,
+                    )
+                )
+                assert response.output_text == f"ACTION{index + 1}"
+                assert response.usage.reasoning_tokens == 1
+        assert sockets and all(bool(s["enabled"]) is not use_proxy for s in sockets)
+        for settings in [] if use_proxy else sockets:
+            if "idle" in settings:
+                assert settings["idle"] == 60
+            if "TCP_KEEPINTVL" in settings:
+                assert settings["TCP_KEEPINTVL"] == 15
+            if "TCP_KEEPCNT" in settings:
+                assert settings["TCP_KEEPCNT"] == 4
+        assert len(requests) == 2
+        assert len(sockets) == 1  # Both turns reuse the same TCP connection.
+        for path, timeout_header, body in requests:
+            assert path.startswith(
+                "http://gemini.invalid/v1beta/" if use_proxy else "/v1beta/"
+            )
+            assert ("streamGenerateContent" in path) is stream
+            assert timeout_header == "10"
+            assert body["generationConfig"]["maxOutputTokens"] == 100
+            assert "socket_options" not in json.dumps(body)
+    finally:
+        for client in clients:
+            client.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_sync_client_and_transport_share_sdk_ca_settings(monkeypatch):
+    verify = object()
+    seen = {}
+    options = ((socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),)
+
+    def create_context(**kwargs):
+        seen["tls"] = kwargs
+        return verify
+
+    def create_transport(**kwargs):
+        seen["transport"] = kwargs
+        return "test-transport"
+
+    monkeypatch.setattr(google_http, "getproxies", dict)
+    monkeypatch.setattr(google_http, "_keepalive_socket_options", lambda: options)
+    monkeypatch.setattr(google_http.ssl, "create_default_context", create_context)
+    monkeypatch.setattr(google_http.httpx, "HTTPTransport", create_transport)
+    monkeypatch.setenv("SSL_CERT_FILE", "/test/ca.pem")
+    monkeypatch.setenv("SSL_CERT_DIR", "/test/ca-directory")
+    args = google_http.google_http_client_args()
+    assert seen["tls"] == {"cafile": "/test/ca.pem", "capath": "/test/ca-directory"}
+    assert seen["transport"] == {"verify": verify, "socket_options": options}
+    assert args == {"verify": verify, "transport": "test-transport"}
