@@ -358,8 +358,16 @@ class TestSwarmWorkerErrors:
         ],
     )
     @pytest.mark.parametrize("cleanup_fails", [False, True])
+    @pytest.mark.parametrize("close_fails", [False, True])
     def test_worker_failure_is_logged_and_cleaned_up(
-        self, monkeypatch, tmp_path, cli_env, error_type, exit_code, cleanup_fails
+        self,
+        monkeypatch,
+        tmp_path,
+        cli_env,
+        error_type,
+        exit_code,
+        cleanup_fails,
+        close_fails,
     ):
         monkeypatch.setattr("sys.argv", ["main.py", "-g", "ls20", "-c", "cfg"])
         monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
@@ -369,6 +377,8 @@ class TestSwarmWorkerErrors:
             failure.response = cli_main.requests.Response()
             failure.response.status_code = 429
         cli_env.return_value.main.side_effect = failure
+        if close_fails:
+            cli_env.return_value.close_scorecard.side_effect = RuntimeError("close-secret")
         if cleanup_fails:
             cleanup_error = RuntimeError("cleanup-secret")
             cleanup_error.__cause__ = RuntimeError("cleanup-cause-secret")
@@ -384,7 +394,7 @@ class TestSwarmWorkerErrors:
             cli_env.return_value.request_shutdown.assert_called_once()
             cli_env.return_value.close_scorecard.assert_called_once()
             cli_env.return_value.cleanup.assert_called_once_with(
-                cli_env.return_value.close_scorecard.return_value
+                None if close_fails else cli_env.return_value.close_scorecard.return_value
             )
             logged = (tmp_path / "logs.log").read_text()
             assert f"Swarm worker failed (exception={error_type.__name__}" in logged
@@ -393,7 +403,9 @@ class TestSwarmWorkerErrors:
             if isinstance(failure, cli_main.requests.HTTPError):
                 assert "http_status=429" in logged
             if cleanup_fails:
-                assert "Cleanup after swarm failure failed" in logged
+                assert "Agent cleanup failed" in logged
+            if close_fails:
+                assert "Scorecard close failed" in logged
         finally:
             for handler in root.handlers[:]:
                 if handler not in original_handlers:
@@ -473,6 +485,29 @@ class TestShutdownSignals:
 
         assert excinfo.value.code == code
         assert "SHUTDOWN: no scorecard opened" in _messages(caplog)
+
+    @pytest.mark.parametrize(
+        ("signum", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
+    )
+    @pytest.mark.parametrize("close_fails", [False, True])
+    def test_signal_preserves_exit_code_despite_recovery_failures(
+        self, monkeypatch, caplog, signum, code, close_fails
+    ):
+        swarm = MagicMock()
+        swarm.cleanup.side_effect = RuntimeError("cleanup-secret")
+        swarm.close_scorecard.return_value.model_dump.return_value = {}
+        swarm.card_id = "card-123"
+        if close_fails:
+            swarm.close_scorecard.side_effect = RuntimeError("close-secret")
+        monkeypatch.setattr(cli_main, "_swarm", swarm)
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main.handle_shutdown_signal(signum, None)
+        assert exc_info.value.code == code
+        swarm.cleanup.assert_called_once_with(
+            None if close_fails else swarm.close_scorecard.return_value
+        )
+        assert "Agent cleanup failed" in caplog.text
+        assert "secret" not in caplog.text
 
     def test_nested_signal_during_close_is_ignored(self, caplog, monkeypatch):
         swarm = MagicMock()

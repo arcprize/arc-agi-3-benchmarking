@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -189,6 +190,48 @@ def test_cleanup_failure_does_not_block_later_agents(caplog, persistent_failure)
     third.cleanup.assert_called_once_with(scorecard)
     assert "Agent 2 cleanup failed (exception=RuntimeError" in caplog.text
     assert "secret" not in caplog.text
+
+
+@pytest.mark.unit
+def test_cleanup_has_one_owner_across_threads():
+    swarm = _make_swarm()
+    agent = Mock()
+    swarm.agents = [agent]
+    entered = threading.Event()
+    release = threading.Event()
+    second_entered = threading.Event()
+
+    def slow_cleanup(_scorecard):
+        entered.set()
+        assert release.wait(3)
+
+    def second_cleanup():
+        second_entered.set()
+        swarm.cleanup()
+
+    agent.cleanup.side_effect = slow_cleanup
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(swarm.cleanup)
+        try:
+            assert entered.wait(1)
+            second = executor.submit(second_cleanup)
+            assert second_entered.wait(1)
+        finally:
+            release.set()
+        first.result(timeout=3)
+        second.result(timeout=3)
+    agent.cleanup.assert_called_once_with(None)
+
+
+@pytest.mark.unit
+def test_same_thread_cleanup_reentry_does_not_repeat_agent_cleanup():
+    swarm = _make_swarm()
+    agent = Mock()
+    swarm.agents = [agent]
+    agent.cleanup.side_effect = lambda scorecard: swarm.cleanup(scorecard)
+    swarm.cleanup()
+    swarm.cleanup()
+    agent.cleanup.assert_called_once_with(None)
 
 
 @pytest.mark.unit
@@ -383,7 +426,9 @@ class TestSwarmCloseScorecard:
             swarm.close_scorecard()
 
         assert api_agent.exit_reason is ExitReason.API_ERROR
-        assert _outcome_lines(caplog) == ["SHUTDOWN: scorecard close failed (exception=HTTPError, http_status=404)"]
+        assert _outcome_lines(caplog) == [
+            "SHUTDOWN: scorecard close failed (exception=HTTPError, http_status=404)"
+        ]
 
     def test_non_404_error_reraises_without_existence_check(self, caplog):
         api_agent = _ExitAgent(ExitReason.API_ERROR)
@@ -508,7 +553,9 @@ class TestSwarmShutdown:
         assert swarm.close_scorecard() is None
 
         assert len(swarm._arc.close_calls) == 3  # first attempt plus two retries
-        assert _outcome_lines(caplog) == ["SHUTDOWN: scorecard close failed (exception=Timeout, http_status=None)"]
+        assert _outcome_lines(caplog) == [
+            "SHUTDOWN: scorecard close failed (exception=Timeout, http_status=None)"
+        ]
 
     def test_close_uses_fresh_agent_cookies(self):
         swarm = _make_swarm()

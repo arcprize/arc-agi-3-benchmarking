@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 from typing import TYPE_CHECKING, Optional, Type
 
 import requests
@@ -78,6 +78,8 @@ class Swarm:
         self.agents = []
         self.cleanup_threads = []
         self._cleaned_agents: set[int] = set()
+        self._cleanup_lock = RLock()
+        self._cleanup_active = False
         self.headers = {
             "X-API-Key": os.getenv("ARC_API_KEY", ""),
             "Accept": "application/json",
@@ -245,6 +247,17 @@ class Swarm:
         return None
 
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
+        """Serialize cleanup; a same-thread signal must not repeat active cleanup."""
+        with self._cleanup_lock:
+            if self._cleanup_active:
+                return
+            self._cleanup_active = True
+            try:
+                self._cleanup_pending(scorecard)
+            finally:
+                self._cleanup_active = False
+
+    def _cleanup_pending(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
         """Attempt every pending cleanup and report failures without raw exceptions."""
         failures = 0
         for index, a in enumerate(self.agents, start=1):

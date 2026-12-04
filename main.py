@@ -15,6 +15,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import requests
+from arc_agi.scorecard import EnvironmentScorecard
 
 from benchmarking import BenchmarkingAgent, Swarm
 from benchmarking.base import ExitReason
@@ -199,6 +200,20 @@ _shutting_down = False
 _swarm: Optional[Swarm] = None
 
 
+def finish_swarm(swarm: Swarm) -> EnvironmentScorecard | None:
+    """Attempt agent cleanup even when closing remote state fails."""
+    scorecard = None
+    try:
+        scorecard = swarm.close_scorecard()
+    except Exception as error:
+        log_swarm_failure("Scorecard close", error)
+    try:
+        swarm.cleanup(scorecard)
+    except Exception as error:
+        log_swarm_failure("Agent cleanup", error)
+    return scorecard
+
+
 def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
     """Close the scorecard and exit 128 + signum (130 for SIGINT, 143 for SIGTERM)."""
     # A second signal runs nested on this same thread, so guard with a flag, not a lock.
@@ -214,11 +229,10 @@ def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
         logger.info("SHUTDOWN: no scorecard opened")
     else:
         _swarm.request_shutdown()
-        scorecard = _swarm.close_scorecard()
+        scorecard = finish_swarm(_swarm)
         if scorecard:
             logger.info("--- EXISTING SCORECARD REPORT ---")
             logger.info(json.dumps(scorecard.model_dump(), indent=2))
-            _swarm.cleanup(scorecard)
 
         # Provide web link to scorecard
         if _swarm.card_id:
@@ -332,6 +346,9 @@ def main() -> None:
             swarm.main()
         except Exception as exc:
             worker_errors.append(exc)
+            log_swarm_failure("Swarm worker", exc)
+            swarm.request_shutdown()
+            finish_swarm(swarm)
 
     agent_thread = threading.Thread(
         target=run_swarm, daemon=True
@@ -343,13 +360,6 @@ def main() -> None:
         agent_thread.join(timeout=1)
     if worker_errors:
         error = worker_errors[0]
-        log_swarm_failure("Swarm worker", error)
-        swarm.request_shutdown()
-        try:
-            scorecard = swarm.close_scorecard()
-            swarm.cleanup(scorecard)
-        except Exception as cleanup_error:
-            log_swarm_failure("Cleanup after swarm failure", cleanup_error)
         sys.exit(2 if isinstance(error, SwarmPreflightError) else 1)
     if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
         sys.exit(REHYDRATION_EXIT_CODE)
