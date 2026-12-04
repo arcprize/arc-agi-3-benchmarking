@@ -1,5 +1,7 @@
 import logging
 import signal
+import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -415,6 +417,29 @@ class TestSwarmWorkerErrors:
 
 
 @pytest.mark.unit
+def test_cleanup_failure_preserves_rehydration_exit_code(monkeypatch, cli_env):
+    monkeypatch.setattr("sys.argv", ["main.py", "-g", "ls20", "-c", "cfg"])
+    monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
+    cli_env.return_value.main.side_effect = RuntimeError("cleanup failed")
+    cli_env.return_value.agents = [
+        SimpleNamespace(exit_reason=cli_main.ExitReason.REHYDRATION_ERROR)
+    ]
+    root = logging.getLogger()
+    original_handlers = root.handlers[:]
+    original_level = root.level
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main.main()
+        assert exc_info.value.code == cli_main.REHYDRATION_EXIT_CODE == 3
+    finally:
+        for handler in root.handlers[:]:
+            if handler not in original_handlers:
+                root.removeHandler(handler)
+                handler.close()
+        root.setLevel(original_level)
+
+
+@pytest.mark.unit
 class TestRehydrationCli:
     def test_no_rehydrate_returns_nothing(self):
         assert cli_main.resolve_rehydration(_args(), ["g"]) is None
@@ -508,6 +533,32 @@ class TestShutdownSignals:
         )
         assert "Agent cleanup failed" in caplog.text
         assert "secret" not in caplog.text
+
+    @pytest.mark.parametrize("stalled_step", ["close_scorecard", "cleanup"])
+    def test_signal_recovery_has_a_deadline(self, monkeypatch, caplog, stalled_step):
+        swarm = MagicMock()
+        swarm.close_scorecard.return_value = None
+        release = threading.Event()
+        finished = threading.Event()
+
+        def stalled_callback(*_args):
+            try:
+                assert release.wait(3)
+            finally:
+                finished.set()
+
+        getattr(swarm, stalled_step).side_effect = stalled_callback
+        monkeypatch.setattr(cli_main, "_swarm", swarm)
+        monkeypatch.setattr(cli_main, "SHUTDOWN_BUDGET_SECONDS", 0.02)
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                cli_main.handle_shutdown_signal(signal.SIGTERM, None)
+            assert exc_info.value.code == 143
+            assert not finished.is_set()
+            assert "Shutdown recovery exceeded" in caplog.text
+        finally:
+            release.set()
+            assert finished.wait(1)
 
     def test_nested_signal_during_close_is_ignored(self, caplog, monkeypatch):
         swarm = MagicMock()

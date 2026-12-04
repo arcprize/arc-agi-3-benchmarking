@@ -15,7 +15,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import requests
-from arc_agi.scorecard import EnvironmentScorecard
+from arc_agi.scorecard import EnvironmentScorecard  # type: ignore[import-untyped]
 
 from benchmarking import BenchmarkingAgent, Swarm
 from benchmarking.base import ExitReason
@@ -198,6 +198,7 @@ def resolve_rehydration(
 
 _shutting_down = False
 _swarm: Optional[Swarm] = None
+SHUTDOWN_BUDGET_SECONDS = 20.0
 
 
 def finish_swarm(swarm: Swarm) -> EnvironmentScorecard | None:
@@ -212,6 +213,25 @@ def finish_swarm(swarm: Swarm) -> EnvironmentScorecard | None:
     except Exception as error:
         log_swarm_failure("Agent cleanup", error)
     return scorecard
+
+
+def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
+    """Bound signal recovery even if a callback or a lock owner stalls."""
+    result: list[EnvironmentScorecard | None] = []
+    recovery = threading.Thread(
+        target=lambda: result.append(finish_swarm(swarm)),
+        name="shutdown-recovery",
+        daemon=True,
+    )
+    recovery.start()
+    recovery.join(timeout=SHUTDOWN_BUDGET_SECONDS)
+    if recovery.is_alive():
+        logger.warning(
+            "Shutdown recovery exceeded %.1f seconds; exiting.",
+            SHUTDOWN_BUDGET_SECONDS,
+        )
+        return None
+    return result[0] if result else None
 
 
 def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
@@ -229,7 +249,7 @@ def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
         logger.info("SHUTDOWN: no scorecard opened")
     else:
         _swarm.request_shutdown()
-        scorecard = finish_swarm(_swarm)
+        scorecard = finish_swarm_for_shutdown(_swarm)
         if scorecard:
             logger.info("--- EXISTING SCORECARD REPORT ---")
             logger.info(json.dumps(scorecard.model_dump(), indent=2))
@@ -358,11 +378,11 @@ def main() -> None:
     # A timed join lets signal handlers run promptly on the main thread
     while agent_thread.is_alive():
         agent_thread.join(timeout=1)
+    if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
+        sys.exit(REHYDRATION_EXIT_CODE)
     if worker_errors:
         error = worker_errors[0]
         sys.exit(2 if isinstance(error, SwarmPreflightError) else 1)
-    if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
-        sys.exit(REHYDRATION_EXIT_CODE)
 
 
 if __name__ == "__main__":
