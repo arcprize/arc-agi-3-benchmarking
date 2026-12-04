@@ -32,6 +32,7 @@ from benchmarking.rehydration import (
     prepare_rehydration,
 )
 from benchmarking.runtime_clients import validate_model_credentials
+from benchmarking.swarm import SwarmPreflightError
 
 logger = logging.getLogger()
 
@@ -340,10 +341,17 @@ def main() -> None:
         agent_thread.join(timeout=1)
     if worker_errors:
         error = worker_errors[0]
-        if isinstance(error, ValueError):
-            logger.error("%s", error)
-            sys.exit(2)
-        raise error
+        logger.error(
+            "Swarm worker failed",
+            exc_info=(type(error), error, error.__traceback__),
+        )
+        swarm.request_shutdown()
+        try:
+            scorecard = swarm.close_scorecard()
+            swarm.cleanup(scorecard)
+        except Exception:
+            logger.exception("Cleanup after swarm failure failed")
+        sys.exit(2 if isinstance(error, SwarmPreflightError) else 1)
     if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
         sys.exit(REHYDRATION_EXIT_CODE)
 

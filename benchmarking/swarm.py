@@ -30,6 +30,10 @@ _MODEL_CONFIG_AGENT_BASE = BenchmarkingAgent
 CLOSE_BUDGET_SECONDS = 15.0
 
 
+class SwarmPreflightError(ValueError):
+    """A model configuration or provider setting failed before scorecard creation."""
+
+
 class Swarm:
     """Orchestration for many agents playing many ARC-AGI-3 games."""
 
@@ -145,22 +149,27 @@ class Swarm:
         return scorecard
 
     def open_scorecard(self) -> Optional[str]:
+        if self._shutdown_requested:
+            return self.card_id
+        # Local validation may read CA files; never delay shutdown on the card lock.
+        if issubclass(self.agent_class, _MODEL_CONFIG_AGENT_BASE):
+            try:
+                if not self.config:
+                    raise ValueError(
+                        "No model config specified for BenchmarkingAgent; "
+                        "pass config=<config_id>."
+                    )
+                entry = get_model_config(self.config)
+                validate_model_credentials(
+                    runtime_config=entry["runtime"],
+                    client_config=entry["client"],
+                    config_id=self.config,
+                )
+            except ValueError as exc:
+                raise SwarmPreflightError(str(exc)) from exc
         with self._card_lock:
             if not self._shutdown_requested:
-                if issubclass(self.agent_class, _MODEL_CONFIG_AGENT_BASE):
-                    if not self.config:
-                        raise ValueError(
-                            "No model config specified for BenchmarkingAgent; "
-                            "pass config=<config_id>."
-                        )
-                    entry = get_model_config(self.config)
-                    validate_model_credentials(
-                        runtime_config=entry["runtime"],
-                        client_config=entry["client"],
-                        config_id=self.config,
-                    )
-                if not self._shutdown_requested:
-                    self.card_id = self._arc.open_scorecard(tags=self.tags)
+                self.card_id = self._arc.open_scorecard(tags=self.tags)
             return self.card_id
 
     def request_shutdown(self) -> None:

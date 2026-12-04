@@ -348,25 +348,33 @@ def cli_env(monkeypatch, tmp_path):
 
 @pytest.mark.unit
 class TestSwarmWorkerErrors:
-    @pytest.mark.parametrize("error_type", [ValueError, RuntimeError])
-    def test_worker_failure_reaches_main_thread(self, monkeypatch, cli_env, error_type):
+    @pytest.mark.parametrize(
+        ("error_type", "exit_code"),
+        [(cli_main.SwarmPreflightError, 2), (ValueError, 1), (RuntimeError, 1)],
+    )
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    def test_worker_failure_is_logged_and_cleaned_up(
+        self, monkeypatch, tmp_path, cli_env, error_type, exit_code, cleanup_fails
+    ):
         monkeypatch.setattr("sys.argv", ["main.py", "-g", "ls20", "-c", "cfg"])
         monkeypatch.setattr(cli_main.signal, "signal", lambda *_args: None)
-        failure = error_type("worker validation failed")
-        cli_env.return_value.main.side_effect = failure
+        cli_env.return_value.main.side_effect = error_type("worker validation failed")
+        if cleanup_fails:
+            cli_env.return_value.cleanup.side_effect = RuntimeError("cleanup failed")
         root = logging.getLogger()
         original_handlers = root.handlers[:]
         original_level = root.level
         try:
-            if error_type is ValueError:
-                with pytest.raises(SystemExit) as exc_info:
-                    cli_main.main()
-                assert exc_info.value.code == 2
-            else:
-                with pytest.raises(RuntimeError) as exc_info:
-                    cli_main.main()
-                assert exc_info.value is failure
+            with pytest.raises(SystemExit) as exc_info:
+                cli_main.main()
+            assert exc_info.value.code == exit_code
             cli_env.return_value.main.assert_called_once()
+            cli_env.return_value.request_shutdown.assert_called_once()
+            cli_env.return_value.close_scorecard.assert_called_once()
+            cli_env.return_value.cleanup.assert_called_once_with(
+                cli_env.return_value.close_scorecard.return_value
+            )
+            assert "worker validation failed" in (tmp_path / "logs.log").read_text()
         finally:
             for handler in root.handlers[:]:
                 if handler not in original_handlers:

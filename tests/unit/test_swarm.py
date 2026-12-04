@@ -178,7 +178,9 @@ class TestSwarmConnectionPreflight:
         swarm.config = config
         make_environment = Mock()
         swarm._arc.make = make_environment
-        with pytest.raises(ValueError, match="No model config specified"):
+        with pytest.raises(
+            swarm_module.SwarmPreflightError, match="No model config specified"
+        ):
             getattr(swarm, entrypoint)()
         assert swarm._arc.open_calls == 0
         make_environment.assert_not_called()
@@ -220,7 +222,7 @@ class TestSwarmConnectionPreflight:
             expected = "HTTPS_PROXY"
         make_environment = Mock()
         swarm._arc.make = make_environment
-        with pytest.raises(ValueError, match=expected):
+        with pytest.raises(swarm_module.SwarmPreflightError, match=expected):
             getattr(swarm, entrypoint)()
         assert swarm._arc.open_calls == 0
         make_environment.assert_not_called()
@@ -249,10 +251,15 @@ class TestSwarmConnectionPreflight:
                 "client": {},
             },
         )
+
+        def request_shutdown_during_validation(**_kwargs):
+            assert not swarm._card_lock.locked()
+            swarm.request_shutdown()
+
         monkeypatch.setattr(
             swarm_module,
             "validate_model_credentials",
-            lambda **_kwargs: swarm.request_shutdown(),
+            request_shutdown_during_validation,
         )
         assert swarm.main() is None
         assert swarm._arc.open_calls == 0
