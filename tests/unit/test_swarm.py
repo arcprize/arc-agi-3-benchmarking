@@ -1,9 +1,8 @@
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
@@ -164,213 +163,6 @@ class TestSwarm:
         assert all(agent.cleanup.call_count == 1 for agent in DummyAgent.instances)
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("persistent_failure", [False, True])
-def test_cleanup_failure_does_not_block_later_agents(caplog, persistent_failure):
-    swarm = _make_swarm()
-    first, second, third = Mock(), Mock(), Mock()
-    failure = RuntimeError("cleanup-secret")
-    failure.__cause__ = RuntimeError("cleanup-cause-secret")
-    second.cleanup.side_effect = failure if persistent_failure else [failure, None]
-    swarm.agents = [first, second, third]
-    scorecard = Mock()
-    with pytest.raises(RuntimeError, match="Cleanup failed for 1 resource"):
-        swarm.cleanup(scorecard)
-    first.cleanup.assert_called_once_with(scorecard)
-    third.cleanup.assert_called_once_with(scorecard)
-
-    if persistent_failure:
-        with pytest.raises(RuntimeError, match="Cleanup failed for 1 resource"):
-            swarm.cleanup(scorecard)
-    else:
-        swarm.cleanup(scorecard)
-        swarm.cleanup(scorecard)
-    first.cleanup.assert_called_once_with(scorecard)
-    assert second.cleanup.call_count == 2
-    third.cleanup.assert_called_once_with(scorecard)
-    assert "Agent 2 cleanup failed (exception=RuntimeError" in caplog.text
-    assert "secret" not in caplog.text
-
-
-@pytest.mark.unit
-def test_cleanup_has_one_owner_across_threads():
-    swarm = _make_swarm()
-    agent = Mock()
-    swarm.agents = [agent]
-    entered = threading.Event()
-    release = threading.Event()
-    second_entered = threading.Event()
-
-    def slow_cleanup(_scorecard):
-        entered.set()
-        assert release.wait(3)
-
-    def second_cleanup():
-        second_entered.set()
-        swarm.cleanup()
-
-    agent.cleanup.side_effect = slow_cleanup
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        first = executor.submit(swarm.cleanup)
-        try:
-            assert entered.wait(1)
-            second = executor.submit(second_cleanup)
-            assert second_entered.wait(1)
-        finally:
-            release.set()
-        first.result(timeout=3)
-        second.result(timeout=3)
-    agent.cleanup.assert_called_once_with(None)
-
-
-@pytest.mark.unit
-def test_same_thread_cleanup_reentry_does_not_repeat_agent_cleanup():
-    swarm = _make_swarm()
-    agent = Mock()
-    swarm.agents = [agent]
-    agent.cleanup.side_effect = lambda scorecard: swarm.cleanup(scorecard)
-    swarm.cleanup()
-    swarm.cleanup()
-    agent.cleanup.assert_called_once_with(None)
-
-
-@pytest.mark.unit
-def test_toolkit_scorecard_open_uses_a_bounded_http_request():
-    from arc_agi import Arcade, OperationMode
-
-    arcade = Arcade.__new__(Arcade)
-    arcade._lock = threading.Lock()
-    arcade._cookie_lock = threading.Lock()
-    arcade._master_cookie_jar = RequestsCookieJar()
-    arcade.operation_mode = OperationMode.ONLINE
-    arcade.arc_base_url = "https://example.com"
-    arcade.arc_api_key = "test-key"
-    arcade.logger = Mock()
-    arcade._session = Mock()
-    arcade._session.cookies = RequestsCookieJar()
-    arcade._session.post.return_value.json.return_value = {"card_id": "card-123"}
-
-    assert arcade.open_scorecard(tags=["test"]) == "card-123"
-    # Shutdown allows this in-flight open to finish before a separate close.
-    assert arcade._session.post.call_args.kwargs["timeout"] == 10
-
-
-@pytest.mark.unit
-def test_late_scorecard_and_updated_reason_revisit_finalized_agents():
-    swarm = _make_swarm()
-    agent = Mock(exit_reason=ExitReason.API_ERROR)
-    swarm.agents = [agent]
-    swarm.cleanup(None)
-    agent.exit_reason = ExitReason.SCORECARD_CLOSED
-    scorecard = Mock()
-    swarm.cleanup(scorecard)
-    swarm.cleanup(scorecard)
-    assert [call.args[0] for call in agent.cleanup.call_args_list] == [None, scorecard]
-
-
-@pytest.mark.unit
-class TestSwarmConnectionPreflight:
-    def setup_method(self):
-        DummyAgent.instances.clear()
-
-    @pytest.mark.parametrize("entrypoint", ["main", "open_scorecard"])
-    @pytest.mark.parametrize("config", [None, ""])
-    def test_model_backed_run_requires_config_before_remote_state(
-        self, entrypoint, config
-    ):
-        swarm = _make_swarm()
-        swarm.agent_class = swarm_module.BenchmarkingAgent
-        swarm.config = config
-        make_environment = Mock()
-        swarm._arc.make = make_environment
-        with pytest.raises(
-            swarm_module.SwarmPreflightError, match="No model config specified"
-        ):
-            getattr(swarm, entrypoint)()
-        assert swarm._arc.open_calls == 0
-        make_environment.assert_not_called()
-        assert swarm.card_id is None
-
-    @pytest.mark.parametrize("entrypoint", ["main", "open_scorecard"])
-    @pytest.mark.parametrize("invalid_setting", ["tls", "proxy"])
-    def test_programmatic_preflight_precedes_remote_state(
-        self, monkeypatch, tmp_path, entrypoint, invalid_setting
-    ):
-        from benchmarking import google_http
-
-        swarm = _make_swarm()
-        swarm.agent_class = swarm_module.BenchmarkingAgent
-        swarm.config = "gemini-test"
-        monkeypatch.setattr(
-            swarm_module,
-            "get_model_config",
-            lambda _id: {
-                "runtime": {"sdk": "google-genai"},
-                "client": {"api_key_env": "TEST_GOOGLE_KEY"},
-            },
-        )
-        monkeypatch.setenv("TEST_GOOGLE_KEY", "test-key")
-        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
-        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
-        monkeypatch.setattr(google_http, "get_environment_proxies", dict)
-        if invalid_setting == "tls":
-            monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "missing"))
-            expected = "SSL_CERT_DIR"
-        else:
-            monkeypatch.setattr(
-                google_http,
-                "get_environment_proxies",
-                lambda: {
-                    "https://": "ftp://proxy.invalid:8080",
-                },
-            )
-            expected = "HTTPS_PROXY"
-        make_environment = Mock()
-        swarm._arc.make = make_environment
-        with pytest.raises(swarm_module.SwarmPreflightError, match=expected):
-            getattr(swarm, entrypoint)()
-        assert swarm._arc.open_calls == 0
-        make_environment.assert_not_called()
-        assert swarm.card_id is None
-        assert DummyAgent.instances == []
-
-    def test_custom_agent_config_keeps_its_existing_contract(self, monkeypatch):
-        swarm = _make_swarm()
-        swarm.config = "custom-agent-setting"
-
-        def unexpected_config_lookup(*_args):
-            pytest.fail("Custom agents need not use the benchmarking model catalog")
-
-        monkeypatch.setattr(swarm_module, "get_model_config", unexpected_config_lookup)
-        assert swarm.open_scorecard() == "card-123"
-
-    def test_shutdown_during_preflight_prevents_open(self, monkeypatch):
-        swarm = _make_swarm()
-        swarm.agent_class = swarm_module.BenchmarkingAgent
-        swarm.config = "test-config"
-        monkeypatch.setattr(
-            swarm_module,
-            "get_model_config",
-            lambda _id: {
-                "runtime": {"sdk": "google-genai"},
-                "client": {},
-            },
-        )
-
-        def request_shutdown_during_validation(**_kwargs):
-            assert not swarm._card_lock.locked()
-            swarm.request_shutdown()
-
-        monkeypatch.setattr(
-            swarm_module,
-            "validate_model_credentials",
-            request_shutdown_during_validation,
-        )
-        assert swarm.main() is None
-        assert swarm._arc.open_calls == 0
-        assert DummyAgent.instances == []
-
-
 def _http_error(status_code: int) -> HTTPError:
     response = SimpleNamespace(status_code=status_code)
     return HTTPError(response=response)
@@ -412,31 +204,6 @@ class TestSwarmCloseScorecard:
     def _info_logs(self, caplog):
         caplog.set_level(logging.INFO)
 
-    @pytest.mark.parametrize("status", [404, 500])
-    def test_close_and_existence_errors_do_not_log_raw_exceptions(
-        self, monkeypatch, caplog, status
-    ):
-        error = _http_error(status)
-        error.args = ("https://user:close-secret@host.invalid/?key=token",)
-        error.__cause__ = RuntimeError("close-cause-secret")
-        swarm = _swarm_with_agents([_ExitAgent(ExitReason.API_ERROR)], error)
-        lookup_error = requests.RequestException("lookup-secret")
-        session = Mock()
-        session.get.side_effect = lookup_error
-        monkeypatch.setattr(
-            requests,
-            "Session",
-            lambda: MagicMock(
-                __enter__=Mock(return_value=session), __exit__=Mock(return_value=False)
-            ),
-        )
-        assert swarm.close_scorecard() is None
-        assert "secret" not in caplog.text
-        assert "host.invalid" not in caplog.text
-        assert f"http_status={status}" in caplog.text
-        if status == 404:
-            assert "Scorecard existence check failed" in caplog.text
-
     def test_idle_closed_scorecard_reclassifies_only_api_error_agents(self, caplog):
         api_agent = _ExitAgent(ExitReason.API_ERROR)
         win_agent = _ExitAgent(ExitReason.GAME_WIN)
@@ -460,9 +227,7 @@ class TestSwarmCloseScorecard:
             swarm.close_scorecard()
 
         assert api_agent.exit_reason is ExitReason.API_ERROR
-        assert _outcome_lines(caplog) == [
-            "SHUTDOWN: scorecard close failed (exception=HTTPError, http_status=404)"
-        ]
+        assert _outcome_lines(caplog) == ["SHUTDOWN: close failed for card-123: HTTPError: "]
 
     def test_non_404_error_reraises_without_existence_check(self, caplog):
         api_agent = _ExitAgent(ExitReason.API_ERROR)
@@ -587,9 +352,7 @@ class TestSwarmShutdown:
         assert swarm.close_scorecard() is None
 
         assert len(swarm._arc.close_calls) == 3  # first attempt plus two retries
-        assert _outcome_lines(caplog) == [
-            "SHUTDOWN: scorecard close failed (exception=Timeout, http_status=None)"
-        ]
+        assert _outcome_lines(caplog) == ["SHUTDOWN: close failed for card-123: Timeout: slow"]
 
     def test_close_uses_fresh_agent_cookies(self):
         swarm = _make_swarm()

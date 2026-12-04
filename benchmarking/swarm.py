@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from threading import Lock, RLock, Thread
+from threading import Lock, Thread
 from typing import TYPE_CHECKING, Optional, Type
 
 import requests
@@ -14,35 +14,16 @@ from requests import HTTPError
 
 from .agent import BenchmarkingAgent
 from .base import ExitReason
-from .model_config import get_model_config
 from .rehydration import PreparedRehydration
-from .runtime_clients import validate_model_credentials
 
 if TYPE_CHECKING:
     from .base import Agent
 
 logger = logging.getLogger()
 DEFAULT_AGENT_NAME = BenchmarkingAgent.__name__.lower()
-# Preserve the model-backed validation contract when the default factory is replaced.
-_MODEL_CONFIG_AGENT_BASE = BenchmarkingAgent
 
 # Stop retrying a failed scorecard close once this much time has passed.
 CLOSE_BUDGET_SECONDS = 15.0
-
-
-def log_swarm_failure(operation: str, error: Exception) -> None:
-    """Persist useful failure fields without exception URLs, headers, or causes."""
-    status = getattr(getattr(error, "response", None), "status_code", None)
-    logger.error(
-        "%s failed (exception=%s, http_status=%s)",
-        operation,
-        type(error).__name__,
-        status if isinstance(status, int) else None,
-    )
-
-
-class SwarmPreflightError(ValueError):
-    """A model configuration or provider setting failed before scorecard creation."""
 
 
 class Swarm:
@@ -77,11 +58,6 @@ class Swarm:
         self.threads = []
         self.agents = []
         self.cleanup_threads = []
-        self._cleaned_agents: set[int] = set()
-        self._scorecard_cleaned_agents: set[int] = set()
-        self._cleanup_exit_reasons: dict[int, ExitReason] = {}
-        self._cleanup_lock = RLock()
-        self._cleanup_active = False
         self.headers = {
             "X-API-Key": os.getenv("ARC_API_KEY", ""),
             "Accept": "application/json",
@@ -112,8 +88,6 @@ class Swarm:
         # create all the agents
         extra_kwargs = {"rehydration": self.rehydration} if self.rehydration else {}
         for i in range(len(self.GAMES)):
-            if self._shutdown_requested:
-                return None
             g = self.GAMES[i % len(self.GAMES)]
             a = self.agent_class(
                 card_id=card_id,
@@ -126,9 +100,6 @@ class Swarm:
                 **extra_kwargs,
             )
             self.agents.append(a)
-            if self._shutdown_requested:
-                self.request_shutdown()
-                return None
 
         # create all the threads
         for a in self.agents:
@@ -137,15 +108,11 @@ class Swarm:
             self.threads.append(thread)
 
         # start all the threads
-        started_threads = []
         for t in self.threads:
-            if self._shutdown_requested:
-                break
             t.start()
-            started_threads.append(t)
 
         # wait for all agent to finish
-        for t in started_threads:
+        for t in self.threads:
             t.join()
 
         # all agents are now done
@@ -174,24 +141,6 @@ class Swarm:
         return scorecard
 
     def open_scorecard(self) -> Optional[str]:
-        if self._shutdown_requested:
-            return self.card_id
-        # Local validation may read CA files; never delay shutdown on the card lock.
-        if issubclass(self.agent_class, _MODEL_CONFIG_AGENT_BASE):
-            try:
-                if not self.config:
-                    raise ValueError(
-                        "No model config specified for BenchmarkingAgent; "
-                        "pass config=<config_id>."
-                    )
-                entry = get_model_config(self.config)
-                validate_model_credentials(
-                    runtime_config=entry["runtime"],
-                    client_config=entry["client"],
-                    config_id=self.config,
-                )
-            except ValueError as exc:
-                raise SwarmPreflightError(str(exc)) from exc
         with self._card_lock:
             if not self._shutdown_requested:
                 self.card_id = self._arc.open_scorecard(tags=self.tags)
@@ -199,13 +148,6 @@ class Swarm:
 
     def request_shutdown(self) -> None:
         self._shutdown_requested = True
-        for agent in self.agents:
-            stop = getattr(agent, "request_shutdown", None)
-            if callable(stop):
-                try:
-                    stop()
-                except Exception as error:
-                    log_swarm_failure("Agent shutdown request", error)
 
     def _scorecard_exists(self, card_id: str) -> bool:
         try:
@@ -213,8 +155,8 @@ class Swarm:
                 session.headers.update(self.headers)
                 response = session.get(f"{self.ROOT_URL}/api/v3/scorecards/{card_id}", timeout=10)
                 return 199 < response.status_code < 300
-        except requests.RequestException as exc:
-            log_swarm_failure("Scorecard existence check", exc)
+        except requests.RequestException:
+            logger.exception("HTTPError encountered on check for closed scorecard.")
 
         return False
 
@@ -238,7 +180,6 @@ class Swarm:
                 self._arc._master_cookie_jar.update(self.agents[-1].arc_env._master_cookie_jar)
 
         deadline = time.monotonic() + CLOSE_BUDGET_SECONDS
-        error: Exception = TimeoutError("Scorecard close budget exhausted")
         for delay in (0, 1, 2):  # first attempt, then two retries
             if time.monotonic() + delay > deadline:
                 break
@@ -255,54 +196,19 @@ class Swarm:
                             agent.exit_reason = ExitReason.SCORECARD_CLOSED
                     logger.info(f"SHUTDOWN: closed scorecard {card_id} (closed by server)")
                     return None
-                error = ex
+                error: Exception = ex
             except Exception as ex:
                 error = ex
 
+        logger.error("Exception encountered on scorecard close. Swarm exit reason API_ERROR.", exc_info=error)
         for agent in self.agents:
-            if agent.exit_reason == ExitReason.UNKNOWN:
-                agent.exit_reason = ExitReason.API_ERROR
-        log_swarm_failure("SHUTDOWN: scorecard close", error)
+            agent.exit_reason = ExitReason.API_ERROR
+        logger.error(f"SHUTDOWN: close failed for {card_id}: {type(error).__name__}: {error}")
         return None
 
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
-        """Serialize cleanup; a same-thread signal must not repeat active cleanup."""
-        with self._cleanup_lock:
-            if self._cleanup_active:
-                return
-            self._cleanup_active = True
-            try:
-                self._cleanup_pending(scorecard)
-            finally:
-                self._cleanup_active = False
-
-    def _cleanup_pending(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
-        """Attempt every pending cleanup and report failures without raw exceptions."""
-        failures = 0
-        for index, a in enumerate(self.agents, start=1):
-            cleanup_reason = a.exit_reason
-            if (
-                id(a) not in self._cleaned_agents
-                or (scorecard is not None and id(a) not in self._scorecard_cleaned_agents)
-                or self._cleanup_exit_reasons.get(id(a)) != cleanup_reason
-            ):
-                try:
-                    a.cleanup(scorecard)
-                except Exception as exc:
-                    log_swarm_failure(f"Agent {index} cleanup", exc)
-                    failures += 1
-                else:
-                    self._cleaned_agents.add(id(a))
-                    self._cleanup_exit_reasons[id(a)] = cleanup_reason
-                    if scorecard is not None:
-                        self._scorecard_cleaned_agents.add(id(a))
+        """Cleanup all agents."""
+        for a in self.agents:
+            a.cleanup(scorecard)
         if hasattr(self, "_session"):
-            try:
-                self._session.close()
-            except Exception as exc:
-                log_swarm_failure("Swarm session cleanup", exc)
-                failures += 1
-        if failures:
-            raise RuntimeError(
-                f"Cleanup failed for {failures} resource(s); see logs.log"
-            )
+            self._session.close()

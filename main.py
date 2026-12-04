@@ -10,13 +10,11 @@ import os
 import signal
 import sys
 import threading
-import time
 from types import FrameType
 from typing import Optional
 from urllib.parse import urlparse
 
 import requests
-from arc_agi.scorecard import EnvironmentScorecard  # type: ignore[import-untyped]
 
 from benchmarking import BenchmarkingAgent, Swarm
 from benchmarking.base import ExitReason
@@ -34,7 +32,6 @@ from benchmarking.rehydration import (
     prepare_rehydration,
 )
 from benchmarking.runtime_clients import validate_model_credentials
-from benchmarking.swarm import SwarmPreflightError, log_swarm_failure
 
 logger = logging.getLogger()
 
@@ -199,70 +196,6 @@ def resolve_rehydration(
 
 _shutting_down = False
 _swarm: Optional[Swarm] = None
-SHUTDOWN_BUDGET_SECONDS = 45.0
-
-
-def finish_swarm(swarm: Swarm) -> EnvironmentScorecard | None:
-    """Attempt agent cleanup even when closing remote state fails."""
-    scorecard = None
-    try:
-        scorecard = swarm.close_scorecard()
-    except Exception as error:
-        log_swarm_failure("Scorecard close", error)
-    try:
-        swarm.cleanup(scorecard)
-    except Exception as error:
-        log_swarm_failure("Agent cleanup", error)
-    return scorecard
-
-
-def finish_swarm_for_shutdown(swarm: Swarm) -> EnvironmentScorecard | None:
-    """Reserve local cleanup time even when the remote close or its lock stalls."""
-    deadline = time.monotonic() + SHUTDOWN_BUDGET_SECONDS
-    closed: list[EnvironmentScorecard | None] = []
-
-    def close_remote() -> None:
-        try:
-            closed.append(swarm.close_scorecard())
-        except Exception as error:
-            log_swarm_failure("Scorecard close", error)
-
-    closing = threading.Thread(target=close_remote, name="shutdown-close", daemon=True)
-    closing.start()
-    # Allow an in-flight Toolkit open (HTTP timeout=10) and the close request,
-    # while reserving five seconds of the default budget for local writes.
-    local_reserve = min(5.0, SHUTDOWN_BUDGET_SECONDS * 0.25)
-    closing.join(timeout=max(0.0, SHUTDOWN_BUDGET_SECONDS - local_reserve))
-    close_pending = closing.is_alive()
-    scorecard = closed[0] if not close_pending and closed else None
-    if close_pending:
-        logger.warning("Scorecard close deadline exceeded; attempting local cleanup.")
-
-    def cleanup_local() -> None:
-        try:
-            swarm.cleanup(scorecard)
-        except Exception as error:
-            log_swarm_failure("Agent cleanup", error)
-        if close_pending:
-            closing.join(timeout=max(0.0, deadline - time.monotonic()))
-            if not closing.is_alive():
-                late_scorecard = closed[0] if closed else None
-                try:
-                    swarm.cleanup(late_scorecard)
-                except Exception as error:
-                    log_swarm_failure("Late scorecard cleanup", error)
-
-    cleanup = threading.Thread(
-        target=cleanup_local, name="shutdown-cleanup", daemon=True
-    )
-    cleanup.start()
-    cleanup.join(timeout=max(0.0, deadline - time.monotonic()))
-    if cleanup.is_alive():
-        logger.warning(
-            "Shutdown recovery exceeded %.1f seconds; exiting.",
-            SHUTDOWN_BUDGET_SECONDS,
-        )
-    return closed[0] if not closing.is_alive() and closed else scorecard
 
 
 def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
@@ -280,10 +213,11 @@ def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
         logger.info("SHUTDOWN: no scorecard opened")
     else:
         _swarm.request_shutdown()
-        scorecard = finish_swarm_for_shutdown(_swarm)
+        scorecard = _swarm.close_scorecard()
         if scorecard:
             logger.info("--- EXISTING SCORECARD REPORT ---")
             logger.info(json.dumps(scorecard.model_dump(), indent=2))
+            _swarm.cleanup(scorecard)
 
         # Provide web link to scorecard
         if _swarm.card_id:
@@ -314,10 +248,6 @@ def main() -> None:
     logger.addHandler(file_handler)
     logger.addHandler(stdout_handler)
 
-    # Avoid importing Gemini transport dependencies for other providers.
-    if google_http := sys.modules.get("benchmarking.google_http"):
-        google_http.reset_diagnostics()
-
     # Before any startup work; this also replaces an inherited SIG_IGN.
     signal.signal(signal.SIGINT, handle_shutdown_signal)
     signal.signal(signal.SIGTERM, handle_shutdown_signal)
@@ -339,7 +269,7 @@ def main() -> None:
         validate_required_model_credentials(args.config)
     except ValueError as e:
         logger.error(str(e))
-        raise SystemExit(2) from e
+        return
 
     print(f"{ROOT_URL}/api/games")
 
@@ -390,20 +320,7 @@ def main() -> None:
         rehydration=rehydration,
     )
     _swarm = swarm
-    worker_errors: list[Exception] = []
-
-    def run_swarm() -> None:
-        try:
-            swarm.main()
-        except Exception as exc:
-            worker_errors.append(exc)
-            log_swarm_failure("Swarm worker", exc)
-            swarm.request_shutdown()
-            finish_swarm(swarm)
-
-    agent_thread = threading.Thread(
-        target=run_swarm, daemon=True
-    )  # dies with the main thread
+    agent_thread = threading.Thread(target=swarm.main, daemon=True)  # dies with the main thread
     agent_thread.start()
 
     # A timed join lets signal handlers run promptly on the main thread
@@ -411,9 +328,6 @@ def main() -> None:
         agent_thread.join(timeout=1)
     if any(a.exit_reason == ExitReason.REHYDRATION_ERROR for a in swarm.agents):
         sys.exit(REHYDRATION_EXIT_CODE)
-    if worker_errors:
-        error = worker_errors[0]
-        sys.exit(2 if isinstance(error, SwarmPreflightError) else 1)
 
 
 if __name__ == "__main__":

@@ -88,9 +88,7 @@ dependencies = [
     { name = "boto3" },
     { name = "certifi" },
     { name = "dotenv" },
-    { name = "filelock" },
     { name = "google-genai" },
-    { name = "httpcore" },
     { name = "httpx" },
     { name = "langchain", extra = ["openai"] },
     { name = "langgraph" },
@@ -105,7 +103,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "cryptography" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -121,9 +118,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.43.122" },
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "dotenv", specifier = ">=0.9.9" },
-    { name = "filelock", specifier = ">=3.18,<4" },
     { name = "google-genai", specifier = ">=2.34.0,<3" },
-    { name = "httpcore", specifier = ">=1.0.9,<1.1" },
     { name = "httpx", specifier = ">=0.28.1,<0.29" },
     { name = "langchain", extras = ["openai"], specifier = ">=0.3.27" },
     { name = "langgraph", specifier = ">=0.6.3" },
@@ -138,7 +133,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "cryptography", specifier = ">=46" },
     { name = "mypy", specifier = ">=1.15.0" },
     { name = "pre-commit", specifier = ">=4.2.0" },
     { name = "pytest", specifier = ">=8.4.1" },

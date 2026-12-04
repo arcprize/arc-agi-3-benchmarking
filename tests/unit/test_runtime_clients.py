@@ -1,6 +1,3 @@
-import builtins
-import importlib
-
 import pytest
 
 from benchmarking import runtime_clients
@@ -34,30 +31,6 @@ class _FakeGoogleGenAIModule:
 
 @pytest.mark.unit
 class TestBuildModelRuntimeClient:
-    def test_non_google_clients_do_not_import_google_transport(self, monkeypatch):
-        original_import = builtins.__import__
-
-        def guarded_import(name, *args, **kwargs):
-            if name.endswith("google_http"):
-                raise ImportError("Gemini transport dependency unavailable")
-            return original_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", guarded_import)
-        importlib.reload(runtime_clients)
-        monkeypatch.setattr(runtime_clients, "OpenAIClient", _FakeOpenAIClient)
-        monkeypatch.setattr(runtime_clients, "AnthropicClient", _FakeAnthropicClient)
-        monkeypatch.setenv("TEST_API_KEY", "test-key")
-        for sdk, expected in (
-            ("openai-python", _FakeOpenAIClient),
-            ("anthropic-python", _FakeAnthropicClient),
-        ):
-            client = runtime_clients.build_model_runtime_client(
-                runtime_config={"sdk": sdk},
-                client_config={"api_key_env": "TEST_API_KEY"},
-                config_id="test-config",
-            )
-            assert isinstance(client, expected)
-
     def test_builds_openai_client_from_runtime_sdk(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
         monkeypatch.setattr(runtime_clients, "OpenAIClient", _FakeOpenAIClient)
@@ -249,8 +222,6 @@ class TestBuildModelRuntimeClient:
         from benchmarking import google_http
 
         monkeypatch.setattr(google_http, "google_http_client_args", lambda: {})
-        monkeypatch.setenv("SSL_CERT_FILE", "unused-invalid-ca-path")
-        monkeypatch.setenv("HTTPS_PROXY", "socks5://unused.invalid:1080")
         monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
         monkeypatch.setattr(
             runtime_clients,
@@ -273,8 +244,6 @@ class TestBuildModelRuntimeClient:
         from benchmarking import google_http
 
         monkeypatch.setattr(google_http, "google_http_client_args", lambda: {})
-        monkeypatch.setenv("SSL_CERT_FILE", "unused-invalid-ca-path")
-        monkeypatch.setenv("HTTPS_PROXY", "socks5://unused.invalid:1080")
         monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
         monkeypatch.setattr(
             runtime_clients,
@@ -320,32 +289,3 @@ class TestBuildModelRuntimeClient:
             "Model config 'made-up-config' uses unsupported runtime "
             "(sdk='made-up-sdk')."
         )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("runtime", "env_name"),
-    [
-        ({"sdk": "google-genai"}, "GOOGLE_API_KEY"),
-        ({"sdk": "openai-python"}, "OPENROUTER_API_KEY"),
-        ({"sdk": "openai-python", "adapter_id": "xai.responses.v1"}, "XAI_API_KEY"),
-    ],
-)
-def test_preflight_and_factory_share_default_api_key_environment(
-    monkeypatch, runtime, env_name
-):
-    from benchmarking import google_http
-
-    monkeypatch.setenv(env_name, "test-key")
-    monkeypatch.setattr(google_http, "validate_google_client_settings", lambda: None)
-    monkeypatch.setattr(google_http, "google_http_client_args", lambda: {})
-    monkeypatch.setattr(runtime_clients, "google_genai", _FakeGoogleGenAIModule())
-    monkeypatch.setattr(runtime_clients, "OpenAIClient", _FakeOpenAIClient)
-    config = {
-        "runtime_config": runtime,
-        "client_config": {},
-        "config_id": "test-default",
-    }
-    runtime_clients.validate_model_credentials(**config)
-    client = runtime_clients.build_model_runtime_client(**config)
-    assert client.kwargs["api_key"] == "test-key"

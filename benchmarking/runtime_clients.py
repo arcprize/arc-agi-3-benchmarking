@@ -81,19 +81,11 @@ def validate_model_credentials(
     client_config: dict[str, Any],
     config_id: str,
 ) -> None:
-    """Check provider connection settings before contacting AWS or the provider."""
+    """Check credential configuration without contacting AWS or the provider."""
     if runtime_config.get("sdk") == "anthropic-python":
         if _read_anthropic_wif_environment() is not None:
             return
         default_api_key_env = DEFAULT_ANTHROPIC_API_KEY_ENV
-    elif runtime_config.get("sdk") == "openai-python":
-        default_api_key_env = (
-            "XAI_API_KEY"
-            if runtime_config.get("adapter_id") == "xai.responses.v1"
-            else DEFAULT_OPENAI_API_KEY_ENV
-        )
-    elif runtime_config.get("sdk") == "google-genai":
-        default_api_key_env = DEFAULT_GOOGLE_API_KEY_ENV
     else:
         # Preserve the CLI's explicit API-key configuration for other providers.
         default_api_key_env = ""
@@ -102,11 +94,6 @@ def validate_model_credentials(
         config_id=config_id,
         default_api_key_env=default_api_key_env,
     )
-
-    if runtime_config.get("sdk") == "google-genai":
-        from .google_http import validate_google_client_settings
-
-        validate_google_client_settings()
 
 
 def build_model_runtime_client(

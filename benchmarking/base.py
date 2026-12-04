@@ -4,7 +4,6 @@ import os
 import time
 from abc import ABC, abstractmethod
 from enum import Enum
-from threading import RLock
 from typing import Optional
 
 from arc_agi import EnvironmentWrapper
@@ -25,7 +24,6 @@ class ExitReason(str, Enum):
     API_ERROR         = "API_ERROR"
     AGENT_ERROR       = "AGENT_ERROR"
     REHYDRATION_ERROR = "REHYDRATION_ERROR"
-    SHUTDOWN         = "SHUTDOWN"
 
 class Agent(ABC):
     """Interface for an agent that plays one ARC-AGI-3 game."""
@@ -73,9 +71,6 @@ class Agent(ABC):
         self.config = config
         self.frames = [FrameData(levels_completed=0)]
         self._cleanup = True
-        self._shutdown_requested = False
-        self._cleanup_scorecard_written = False
-        self._cleanup_lock = RLock()
         if record:
             self.start_recording()
         self.headers = {
@@ -86,68 +81,45 @@ class Agent(ABC):
         self._previous_action = None
         self.exit_reason = ExitReason.UNKNOWN
 
-    def request_shutdown(self) -> None:
-        """Stop at the next action boundary without waiting for a model request."""
-        self._shutdown_requested = True
-
     def main(self) -> None:
         """The main agent loop. Play the game_id until finished, then exits."""
         self.timer = time.time() - self._elapsed_offset_seconds
         taking_action = False
         try:
-            while True:
-                # Finalization waits for any active turn to release this lock.
-                with self._cleanup_lock:
-                    if self._shutdown_requested:
-                        self.exit_reason = ExitReason.SHUTDOWN
-                        break
-                    if (
-                        self.is_done(self.frames, self.frames[-1])
-                        or self.action_counter > self.MAX_ACTIONS
-                    ):
-                        break
-                    if (time.time() - self.timer) >= self.MAX_RUNTIME_SECONDS:
-                        self._timed_out = True
-                        logger.info(
-                            f"{self.game_id} - Exiting: agent reached "
-                            f"MAX_RUNTIME_SECONDS of {self.MAX_RUNTIME_SECONDS}, "
-                            f"took {self.seconds} seconds ({self.fps} average fps)"
-                        )
-                        self.exit_reason = ExitReason.TIME_BUDGET
-                        break
-                    latest_frame = self._convert_raw_frame_data(
-                        self.arc_env.observation_space if self.arc_env else None
+            while (
+                not self.is_done(self.frames, self.frames[-1])
+                and self.action_counter <= self.MAX_ACTIONS
+            ):
+                if (time.time() - self.timer) >= self.MAX_RUNTIME_SECONDS:
+                    self._timed_out = True
+                    logger.info(
+                        f"{self.game_id} - Exiting: agent reached "
+                        f"MAX_RUNTIME_SECONDS of {self.MAX_RUNTIME_SECONDS}, "
+                        f"took {self.seconds} seconds ({self.fps} average fps)"
                     )
-                    action = self._resolve_action(self.frames, latest_frame)
-                    if self._shutdown_requested:
-                        self.exit_reason = ExitReason.SHUTDOWN
-                        break
-                    taking_action = True
-                    if frame := self.take_action(action):
-                        self.append_frame(frame)
-                        logger.info(
-                            f"{self.game_id} - {action.name}: count {self.action_counter}, levels completed {frame.levels_completed}, avg fps {self.fps})"
-                        )
-                    taking_action = False
-                    self.action_counter += 1
-                    self._after_action(frame)
-                    if self._shutdown_requested:
-                        self.exit_reason = ExitReason.SHUTDOWN
-                        break
-        except Exception:
-            if self._shutdown_requested:
-                self.exit_reason = ExitReason.SHUTDOWN
-            else:
-                self.exit_reason = (
-                    ExitReason.API_ERROR if taking_action else ExitReason.AGENT_ERROR
+                    self.exit_reason = ExitReason.TIME_BUDGET
+                    break
+                latest_frame = self._convert_raw_frame_data(
+                    self.arc_env.observation_space if self.arc_env else None
                 )
-                raise
+                action = self._resolve_action(self.frames, latest_frame)
+                taking_action = True
+                if frame := self.take_action(action):
+                    self.append_frame(frame)
+                    logger.info(
+                        f"{self.game_id} - {action.name}: count {self.action_counter}, levels completed {frame.levels_completed}, avg fps {self.fps})"
+                    )
+                taking_action = False
+                self.action_counter += 1
+                self._after_action(frame)
 
-        if (
-            self.exit_reason == ExitReason.UNKNOWN
-            and self.action_counter >= self.MAX_ACTIONS
-        ):
+        except Exception:
+            self.exit_reason = ExitReason.API_ERROR if taking_action else ExitReason.AGENT_ERROR
+            raise
+
+        if self.exit_reason == ExitReason.UNKNOWN and self.action_counter >= self.MAX_ACTIONS:
             self.exit_reason = ExitReason.ACTION_BUDGET
+
         self.cleanup()
 
     @property
@@ -263,29 +235,22 @@ class Agent(ABC):
 
     def cleanup(self, scorecard: Optional[EnvironmentScorecard] = None) -> None:
         """Called after main loop is finished."""
-        with self._cleanup_lock:
-            if (
-                hasattr(self, "recorder")
-                and scorecard
-                and not self._cleanup_scorecard_written
-            ):
-                self.recorder.record(scorecard.get(self.game_id))
-                self._cleanup_scorecard_written = True
-            if self._cleanup:
-                if hasattr(self, "recorder"):
-                    logger.info(
-                        f"recording for {self.name} is available in {self.recorder.filename}"
-                    )
-                if self.action_counter >= self.MAX_ACTIONS:
-                    logger.info(
-                        f"Exiting: agent reached MAX_ACTIONS of {self.MAX_ACTIONS}, took {self.seconds} seconds ({self.fps} average fps)"
-                    )
-                else:
-                    logger.info(
-                        f"Finishing: agent took {self.action_counter} actions, took {self.seconds} seconds ({self.fps} average fps)"
-                    )
-
-                self._cleanup = False  # Failed recording writes must remain retryable.
+        if self._cleanup:
+            self._cleanup = False  # only cleanup once per agent
+            if hasattr(self, "recorder"):
+                if scorecard:
+                    self.recorder.record(scorecard.get(self.game_id))
+                logger.info(
+                    f"recording for {self.name} is available in {self.recorder.filename}"
+                )
+            if self.action_counter >= self.MAX_ACTIONS:
+                logger.info(
+                    f"Exiting: agent reached MAX_ACTIONS of {self.MAX_ACTIONS}, took {self.seconds} seconds ({self.fps} average fps)"
+                )
+            else:
+                logger.info(
+                    f"Finishing: agent took {self.action_counter} actions, took {self.seconds} seconds ({self.fps} average fps)"
+                )
 
     @abstractmethod
     def is_done(self, frames: list[FrameData], latest_frame: FrameData) -> bool:

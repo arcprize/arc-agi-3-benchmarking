@@ -105,9 +105,6 @@ class BenchmarkingAgent(Agent):
     ) -> None:
         super().__init__(*args, **kwargs)
         self._rehydration = rehydration
-        self._cleanup_metadata_written = False
-        self._cleanup_summary_written = False
-        self._cleanup_exit_reason: ExitReason | None = None
         self._lineage: list[LineageEntry] = []
         if not self.config:
             raise ValueError(
@@ -879,9 +876,6 @@ class BenchmarkingAgent(Agent):
         logger.info(f"{self.game_id} - Replaying {snapshot.step} recorded steps.")
         frame: FrameData | None = None
         for number, recorded in enumerate(prepared.steps, start=1):
-            if self._shutdown_requested:
-                self.exit_reason = ExitReason.SHUTDOWN
-                return
             self._pending_action_reasoning = dict(recorded.reasoning)
             frame = self.take_action(recorded.game_action())
             if frame is None:
@@ -906,17 +900,12 @@ class BenchmarkingAgent(Agent):
 
     def main(self) -> None:
         if self._rehydration is not None:
-            with self._cleanup_lock:
-                try:
-                    self._rehydrate(self._rehydration)
-                except Exception:
-                    if self._shutdown_requested:
-                        self.exit_reason = ExitReason.SHUTDOWN
-                        self.cleanup()
-                        return
-                    self.exit_reason = ExitReason.REHYDRATION_ERROR
-                    self.cleanup()
-                    raise
+            try:
+                self._rehydrate(self._rehydration)
+            except Exception:
+                self.exit_reason = ExitReason.REHYDRATION_ERROR
+                self.cleanup()
+                raise
         super().main()
 
     def _after_action(self, frame: Optional[FrameData]) -> None:
@@ -1562,50 +1551,31 @@ class BenchmarkingAgent(Agent):
         logger.info(f"Tokens: {tokens}, total: {self.token_counter}{messages}")
 
     def cleanup(self, *args: Any, **kwargs: Any) -> None:
-        with self._cleanup_lock:
-            cleanup_reason = self.exit_reason
-            if self._cleanup or self._cleanup_exit_reason != cleanup_reason:
-                if (
-                    not self._cleanup_metadata_written
-                    or self._cleanup_exit_reason != cleanup_reason
-                ):
-                    now = datetime.now(timezone.utc)
-                    self.run_record.ended_at = now
-                    self.run_record.duration_seconds = round(
-                        (now - self.run_record.started_at).total_seconds(), 3
-                    )
-                    if cleanup_reason == ExitReason.REHYDRATION_ERROR:
-                        self.run_record.outcome = "REHYDRATION_ERROR"
-                    elif self.state is GameState.WIN:
-                        self.run_record.outcome = "WIN"
-                    elif self.state is GameState.GAME_OVER:
-                        self.run_record.outcome = "GAME_OVER"
-                    elif self._timed_out:
-                        self.run_record.outcome = "TIMEOUT"
-                    elif (
-                        cleanup_reason == ExitReason.ACTION_BUDGET
-                        or self.action_counter >= self.MAX_ACTIONS
-                    ):
-                        self.run_record.outcome = "MAX_ACTIONS"
-                    elif cleanup_reason in {
-                        ExitReason.API_ERROR,
-                        ExitReason.AGENT_ERROR,
-                        ExitReason.SCORECARD_CLOSED,
-                        ExitReason.SHUTDOWN,
-                    }:
-                        self.run_record.outcome = cleanup_reason.value
-                    self._write_run_meta()
-                    self._cleanup_metadata_written = True
-                    self._cleanup_exit_reason = cleanup_reason
+        if self._cleanup:
+            now = datetime.now(timezone.utc)
+            self.run_record.ended_at = now
+            self.run_record.duration_seconds = round(
+                (now - self.run_record.started_at).total_seconds(), 3
+            )
+            if self.exit_reason == ExitReason.REHYDRATION_ERROR:
+                self.run_record.outcome = "REHYDRATION_ERROR"
+            elif self.state is GameState.WIN:
+                self.run_record.outcome = "WIN"
+            elif self.state is GameState.GAME_OVER:
+                self.run_record.outcome = "GAME_OVER"
+            elif self._timed_out:
+                self.run_record.outcome = "TIMEOUT"
+            elif self.exit_reason == ExitReason.ACTION_BUDGET or self.action_counter >= self.MAX_ACTIONS:
+                self.run_record.outcome = "MAX_ACTIONS"
+            self._write_run_meta()
 
-                if hasattr(self, "recorder") and not self._cleanup_summary_written:
-                    summary: dict[str, Any] = {
-                        "system_prompt": self._build_system_prompt(),
-                    }
-                    length = self._conversation_length()
-                    if length is not None:
-                        summary["final_conversation_length"] = length
-                    summary["total_tokens"] = self.token_counter
-                    self.recorder.record(summary)
-                    self._cleanup_summary_written = True
-            super().cleanup(*args, **kwargs)
+            if hasattr(self, "recorder"):
+                summary: dict[str, Any] = {
+                    "system_prompt": self._build_system_prompt(),
+                }
+                length = self._conversation_length()
+                if length is not None:
+                    summary["final_conversation_length"] = length
+                summary["total_tokens"] = self.token_counter
+                self.recorder.record(summary)
+        super().cleanup(*args, **kwargs)
