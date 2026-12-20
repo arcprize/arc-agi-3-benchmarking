@@ -32,6 +32,7 @@ from benchmarking.rehydration import (
     prepare_rehydration,
 )
 from benchmarking.runtime_clients import validate_model_credentials
+from benchmarking.swarm import normalize_arc_base_url
 
 logger = logging.getLogger()
 
@@ -42,27 +43,27 @@ def list_model_config_ids() -> list[str]:
     return _list_model_config_ids()
 
 DEFAULT_ARC_BASE_URL = "https://arcprize.org"
-SCHEME = os.environ.get("SCHEME", "http")
-HOST = os.environ.get("HOST", "localhost")
-PORT = os.environ.get("PORT", 8001)
-ARC_BASE_URL = os.environ.get("ARC_BASE_URL")
 
 
 def build_root_url() -> str:
     """Prefer ARC_BASE_URL, otherwise use explicit local host settings, else hosted ARC."""
-    if ARC_BASE_URL:
-        parsed = urlparse(ARC_BASE_URL)
+    arc_base_url = os.environ.get("ARC_BASE_URL")
+    if arc_base_url:
+        parsed = urlparse(arc_base_url.strip())
         if parsed.scheme and parsed.netloc:
-            return ARC_BASE_URL.rstrip("/")
+            return normalize_arc_base_url(arc_base_url)
 
     # Only use localhost-style settings if the user explicitly configured them.
     if any(key in os.environ for key in ("SCHEME", "HOST", "PORT")):
+        scheme = os.environ.get("SCHEME", "http").strip()
+        host = os.environ.get("HOST", "localhost").strip()
+        port = str(os.environ.get("PORT", 8001)).strip()
         # Hide standard ports in URL
-        if (SCHEME == "http" and str(PORT) == "80") or (
-            SCHEME == "https" and str(PORT) == "443"
+        if (scheme == "http" and port == "80") or (
+            scheme == "https" and port == "443"
         ):
-            return f"{SCHEME}://{HOST}"
-        return f"{SCHEME}://{HOST}:{PORT}"
+            return normalize_arc_base_url(f"{scheme}://{host}")
+        return normalize_arc_base_url(f"{scheme}://{host}:{port}")
 
     return DEFAULT_ARC_BASE_URL
 
@@ -221,7 +222,12 @@ def handle_shutdown_signal(signum: int, frame: Optional[FrameType]) -> None:
 
         # Provide web link to scorecard
         if _swarm.card_id:
-            scorecard_url = f"{ROOT_URL}/scorecards/{_swarm.card_id}"
+            swarm_root_url = (
+                _swarm.ROOT_URL
+                if isinstance(getattr(_swarm, "ROOT_URL", None), str)
+                else build_root_url()
+            )
+            scorecard_url = f"{swarm_root_url}/scorecards/{_swarm.card_id}"
             logger.info(f"View your scorecard online: {scorecard_url}")
 
     sys.exit(128 + signum)
@@ -257,10 +263,11 @@ def main() -> None:
 
     parser = build_parser()
     args = parser.parse_args()
+    root_url = build_root_url()
 
     if print_requested_resource_lists(
         args,
-        root_url=ROOT_URL,
+        root_url=root_url,
         fetch_available_games=fetch_available_games,
     ):
         return
@@ -271,10 +278,10 @@ def main() -> None:
         logger.error(str(e))
         return
 
-    print(f"{ROOT_URL}/api/games")
+    print(f"{root_url}/api/games")
 
     # Get the list of games from the API
-    full_games = fetch_available_games(ROOT_URL)
+    full_games = fetch_available_games(root_url)
 
     games = full_games[:]
     if args.game:
@@ -313,7 +320,7 @@ def main() -> None:
         tags.extend(user_tags)
 
     swarm = Swarm(
-        ROOT_URL,
+        root_url,
         games,
         tags=tags,
         config=args.config,

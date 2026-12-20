@@ -122,6 +122,41 @@ class TestMainCliHelpers:
             timeout=10,
         )
 
+    def test_build_root_url_defaults_to_arcprize_org(self, monkeypatch):
+        for key in ("ARC_BASE_URL", "SCHEME", "HOST", "PORT"):
+            monkeypatch.delenv(key, raising=False)
+
+        assert cli_main.build_root_url() == "https://arcprize.org"
+
+    @pytest.mark.parametrize(
+        ("arc_base_url", "expected"),
+        [
+            ("https://arcprize.org/", "https://arcprize.org"),
+            ("https://three.arcprize.org", "https://arcprize.org"),
+            ("https://three.arcprize.org/", "https://arcprize.org"),
+            ("https://custom.example.com:8443/", "https://custom.example.com:8443"),
+        ],
+    )
+    def test_build_root_url_normalizes_arc_base_url(
+        self, monkeypatch, arc_base_url, expected
+    ):
+        monkeypatch.setenv("ARC_BASE_URL", arc_base_url)
+
+        assert cli_main.build_root_url() == expected
+
+    def test_build_root_url_uses_live_host_env_and_rewrites_retired_subdomain(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.delenv("ARC_BASE_URL", raising=False)
+        monkeypatch.setenv("SCHEME", "https")
+        monkeypatch.setenv("HOST", "three.arcprize.org")
+        monkeypatch.setenv("PORT", "443")
+
+        with caplog.at_level(logging.WARNING):
+            assert cli_main.build_root_url() == "https://arcprize.org"
+
+        assert any("three.arcprize.org" in r.getMessage() for r in caplog.records)
+
     @pytest.mark.parametrize("config_id", [
         "anthropic-opus-4-7-medium", "anthropic-opus-5-low-provider-adapter",
     ])
@@ -294,3 +329,19 @@ class TestShutdownSignals:
         assert excinfo.value.code == 143
         cli_env.assert_not_called()
         assert "SHUTDOWN: no scorecard opened" in _messages(caplog)
+
+    def test_signal_logs_scorecard_url_using_swarm_root_url(self, caplog, monkeypatch):
+        swarm = MagicMock()
+        swarm.card_id = "card-123"
+        swarm.ROOT_URL = "https://arcprize.org"
+        swarm.close_scorecard.return_value = None
+        monkeypatch.setattr(cli_main, "_swarm", swarm)
+
+        with pytest.raises(SystemExit) as excinfo:
+            cli_main.handle_shutdown_signal(signal.SIGINT, None)
+
+        assert excinfo.value.code == 130
+        assert (
+            "View your scorecard online: https://arcprize.org/scorecards/card-123"
+            in _messages(caplog)
+        )
