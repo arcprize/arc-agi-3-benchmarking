@@ -48,7 +48,7 @@ class DummyAgent:
 
 
 class FakeArcade:
-    def __init__(self, arc_base_url: str | None = None, operation_mode=None) -> None:  # noqa: ANN001
+    def __init__(self, arc_base_url=None, operation_mode=None) -> None:  # noqa: ANN001
         self.requested_arc_base_url = arc_base_url
         self.requested_operation_mode = operation_mode
         self.operation_mode = SimpleNamespace(ONLINE="online").ONLINE
@@ -131,28 +131,6 @@ class TestSwarm:
         assert swarm.tags == ["experiment", "agent", "benchmarkingagent"]
         assert swarm.headers["Accept"] == "application/json"
         assert swarm._arc.requested_arc_base_url == "https://example.com"
-
-    def test_swarm_rewrites_retired_three_subdomain_for_arcade_and_scorecard_url(
-        self, caplog
-    ):
-        with (
-            patch("benchmarking.swarm.BenchmarkingAgent", DummyAgent),
-            patch("benchmarking.swarm.Arcade", FakeArcade),
-            patch("benchmarking.swarm.Thread", FakeThread),
-            caplog.at_level(logging.INFO),
-        ):
-            swarm = Swarm(
-                ROOT_URL="https://three.arcprize.org/",
-                games=["game1"],
-            )
-            swarm.main()
-
-        assert swarm.ROOT_URL == "https://arcprize.org"
-        assert swarm._arc.requested_arc_base_url == "https://arcprize.org"
-        assert (
-            "View your scorecard online: https://arcprize.org/scorecards/card-123"
-            in [r.getMessage() for r in caplog.records]
-        )
 
     def test_main_creates_agents_threads_and_closes_scorecard(self):
         with (

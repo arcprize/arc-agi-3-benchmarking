@@ -6,7 +6,6 @@ import os
 import time
 from threading import Lock, Thread
 from typing import TYPE_CHECKING, Optional, Type
-from urllib.parse import urlparse
 
 import requests
 from arc_agi import Arcade, OperationMode, RemoteEnvironmentWrapper
@@ -25,30 +24,6 @@ DEFAULT_AGENT_NAME = BenchmarkingAgent.__name__.lower()
 
 # Stop retrying a failed scorecard close once this much time has passed.
 CLOSE_BUDGET_SECONDS = 15.0
-
-LEGACY_ARC_HOST = "three.arcprize.org"
-CANONICAL_ARC_HOST = "arcprize.org"
-
-
-def normalize_arc_base_url(url: str) -> str:
-    """Strip trailing slashes and rewrite the retired three.arcprize.org host."""
-    stripped = url.strip().rstrip("/")
-    parsed = urlparse(stripped)
-    if parsed.hostname and parsed.hostname.lower() == LEGACY_ARC_HOST:
-        standard_port = (parsed.scheme == "https" and parsed.port == 443) or (
-            parsed.scheme == "http" and parsed.port == 80
-        )
-        port_suffix = f":{parsed.port}" if parsed.port and not standard_port else ""
-        rewritten = parsed._replace(
-            netloc=f"{CANONICAL_ARC_HOST}{port_suffix}"
-        ).geturl()
-        logger.warning(
-            "Rewriting retired ARC host '%s' to '%s'; update ARC_BASE_URL or HOST in .env.",
-            LEGACY_ARC_HOST,
-            CANONICAL_ARC_HOST,
-        )
-        return rewritten.rstrip("/")
-    return stripped
 
 
 class Swarm:
@@ -77,7 +52,7 @@ class Swarm:
     ) -> None:
         self.GAMES = games
         self.rehydration = rehydration
-        self.ROOT_URL = normalize_arc_base_url(ROOT_URL)
+        self.ROOT_URL = ROOT_URL
         self.agent_name = DEFAULT_AGENT_NAME
         self.agent_class = BenchmarkingAgent
         self.threads = []
@@ -90,8 +65,7 @@ class Swarm:
         self.tags = tags.copy() if tags is not None else []
         self.config = config
         self._arc = Arcade(
-            arc_base_url=self.ROOT_URL,
-            operation_mode=OperationMode.ONLINE,
+            arc_base_url=self.ROOT_URL, operation_mode=OperationMode.ONLINE
         )
         self.tags.extend(["agent", self.agent_name])
 
