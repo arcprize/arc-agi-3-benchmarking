@@ -64,7 +64,9 @@ class Swarm:
         }
         self.tags = tags.copy() if tags is not None else []
         self.config = config
-        self._arc = Arcade(operation_mode=OperationMode.ONLINE)
+        self._arc = Arcade(
+            arc_base_url=self.ROOT_URL, operation_mode=OperationMode.ONLINE
+        )
         self.tags.extend(["agent", self.agent_name])
 
         self.card_id = None

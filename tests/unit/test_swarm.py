@@ -48,7 +48,8 @@ class DummyAgent:
 
 
 class FakeArcade:
-    def __init__(self, operation_mode=None) -> None:  # noqa: ANN001
+    def __init__(self, arc_base_url=None, operation_mode=None) -> None:  # noqa: ANN001
+        self.requested_arc_base_url = arc_base_url
         self.requested_operation_mode = operation_mode
         self.operation_mode = SimpleNamespace(ONLINE="online").ONLINE
         self.opened_tags: list[str] | None = None
@@ -129,6 +130,7 @@ class TestSwarm:
         assert swarm.GAMES == ["game1", "game2"]
         assert swarm.tags == ["experiment", "agent", "benchmarkingagent"]
         assert swarm.headers["Accept"] == "application/json"
+        assert swarm._arc.requested_arc_base_url == "https://example.com"
 
     def test_main_creates_agents_threads_and_closes_scorecard(self):
         with (
