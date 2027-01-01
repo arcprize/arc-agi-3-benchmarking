@@ -735,3 +735,107 @@ def test_permanent_google_error_is_not_transient():
     ) as client:
         with pytest.raises(ClientError):
             GoogleGenAIGenerateContentAdapter(client).invoke(request())
+
+
+def test_stream_empty_trailing_usage_metadata_preserves_cumulative_usage(
+    make_stream_adapter,
+):
+    adapter, _ = make_stream_adapter(
+        [
+            stream_response(
+                reply(
+                    None,
+                    [{"text": "ACT"}],
+                    usage={
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 5,
+                        "thoughtsTokenCount": 2,
+                        "totalTokenCount": 17,
+                    },
+                ),
+                reply("STOP", [{"text": "ION1"}], usage={}),
+            )
+        ]
+    )
+    result = adapter.invoke(request(stream=True))
+    assert result.output_text == "ACTION1"
+    assert result.usage.input_tokens == 10
+    assert result.usage.output_tokens == 7
+    assert result.usage.reasoning_tokens == 2
+    assert result.usage.total_tokens == 17
+
+
+def test_stream_interrupted_partial_without_usage_fails_closed(make_stream_adapter):
+    class PartialNoUsageDisconnect(httpx.SyncByteStream):
+        def __iter__(self):
+            event = reply(None, [{"text": "discard"}], usage={})
+            yield f"data: {json.dumps(event)}\n\n".encode()
+            raise httpx.ReadError("stream interrupted")
+
+    adapter, calls = make_stream_adapter(
+        [
+            httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=PartialNoUsageDisconnect(),
+            ),
+            stream_response(
+                reply(
+                    "STOP",
+                    [{"text": "ACTION1"}],
+                    usage={"promptTokenCount": 5, "candidatesTokenCount": 2},
+                )
+            ),
+        ]
+    )
+    with pytest.raises(
+        InvalidProviderResponseError, match="Interrupted Gemini stream has no usage"
+    ) as error:
+        adapter.invoke(request(stream=True))
+    assert len(calls) == 1
+    assert error.value.usage.total_tokens == 0
+
+
+@pytest.mark.parametrize("cutoff", ["disconnect", "eof"])
+def test_stream_resumed_hop_without_usage_fails_closed(make_stream_adapter, cutoff):
+    token = base64.b64encode(b"checkpoint").decode()
+
+    class ResumedNoUsageStream(httpx.SyncByteStream):
+        def __iter__(self):
+            event = reply(None, [{"text": "discard"}], usage={})
+            yield f"data: {json.dumps(event)}\n\n".encode()
+            if cutoff == "disconnect":
+                raise httpx.ReadError("stream interrupted")
+
+    adapter, calls = make_stream_adapter(
+        [
+            stream_response(
+                reply(
+                    "CONTINUATION",
+                    [{"text": "A"}],
+                    token,
+                    usage={"promptTokenCount": 10, "candidatesTokenCount": 3},
+                )
+            ),
+            httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=ResumedNoUsageStream(),
+            ),
+            stream_response(
+                reply(
+                    "STOP",
+                    [{"text": "B"}],
+                    usage={"promptTokenCount": 11, "candidatesTokenCount": 2},
+                )
+            ),
+        ]
+    )
+    with pytest.raises(
+        InvalidProviderResponseError, match="Interrupted Gemini stream has no usage"
+    ) as error:
+        adapter.invoke(request(stream=True))
+    assert len(calls) == 2
+    assert error.value.usage.input_tokens == 10
+    assert error.value.usage.output_tokens == 3
+    assert error.value.usage.total_tokens == 13
