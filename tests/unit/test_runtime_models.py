@@ -503,8 +503,92 @@ class TestRuntimeModels:
             )
         )
 
+        assert model_response.usage.input_tokens == 178
+        assert model_response.usage.output_tokens == 20
+        assert model_response.usage.total_tokens == 198
         assert model_response.usage.cached_tokens == 47
         assert model_response.usage.cache_write_tokens == 31
+
+    def test_anthropic_messages_usage_matches_native_usage_and_accounting(self):
+        from benchmarking.anthropic_runtime import normalize_native_usage
+        from benchmarking.recording import StepUsage
+        from benchmarking.runtime_adapters import (
+            AnthropicMessagesAdapter,
+            build_model_runtime_adapter,
+        )
+
+        raw_response = _anthropic_response(
+            input_tokens=50,
+            output_tokens=200,
+            thinking_tokens=40,
+            cache_creation_input_tokens=6_000,
+            cache_read_input_tokens=170_000,
+        )
+        model_response = normalize_anthropic_messages_response(raw_response)
+
+        class _FakeMessagesClient:
+            def __init__(self, response):
+                self.messages = SimpleNamespace(create=lambda **_: response)
+
+        adapter = build_model_runtime_adapter(
+            client=_FakeMessagesClient(raw_response),
+            runtime_config={
+                "sdk": "anthropic-python",
+                "api": "messages",
+                "state": "manual_rolling",
+            },
+            config_id="anthropic-manual-rolling-test",
+        )
+        assert isinstance(adapter, AnthropicMessagesAdapter)
+        adapter_response = adapter.invoke(
+            ModelRequest(
+                messages=[Message(role="user", content="frame 1")],
+                request_config={"model": "claude-sonnet-4-6", "max_tokens": 256},
+            )
+        )
+
+        native_usage = normalize_native_usage(
+            {
+                "input_tokens": 50,
+                "output_tokens": 200,
+                "cache_creation_input_tokens": 6_000,
+                "cache_read_input_tokens": 170_000,
+                "output_tokens_details": {"thinking_tokens": 40},
+            }
+        )
+
+        assert model_response.usage == native_usage
+        assert adapter_response.usage == native_usage
+
+        step_usage = StepUsage.from_normalized_usage(adapter_response.usage)
+        assert step_usage.prompt_tokens == 176_050
+        assert step_usage.completion_tokens == 200
+        assert step_usage.cached_tokens == 170_000
+        assert step_usage.cache_write_tokens == 6_000
+        assert step_usage.cached_tokens <= step_usage.prompt_tokens
+        assert step_usage.total_tokens == (
+            step_usage.prompt_tokens + step_usage.completion_tokens
+        )
+
+        metadata = action_metadata_from_model_response(
+            adapter_response,
+            pricing={"input": 5.00, "output": 25.00},
+        )
+        assert metadata.usage.input_tokens == 176_050
+        assert metadata.usage.output_tokens == 200
+        assert metadata.usage.input_tokens_details.cached_tokens == 170_000
+        assert (
+            metadata.usage.input_tokens_details.cached_tokens
+            <= metadata.usage.input_tokens
+        )
+        assert metadata.usage.total_tokens == (
+            metadata.usage.input_tokens + metadata.usage.output_tokens
+        )
+        assert metadata.cost.input_cost == pytest.approx((176_050 / 1_000_000) * 5.00)
+        assert metadata.cost.output_cost == pytest.approx((200 / 1_000_000) * 25.00)
+        assert metadata.cost.total_cost == pytest.approx(
+            (176_050 * 5.00 + 200 * 25.00) / 1_000_000
+        )
 
     def test_anthropic_messages_normalizer_maps_dict_response_and_usage_schema(self):
         raw_response = {

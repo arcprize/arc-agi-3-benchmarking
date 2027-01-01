@@ -1096,9 +1096,9 @@ class TestAnthropicMessagesAdapter:
 
         assert response.output_text == "ACTION1"
         assert response.reasoning_text is None
-        assert response.usage.input_tokens == 27
+        assert response.usage.input_tokens == 37
         assert response.usage.output_tokens == 48
-        assert response.usage.total_tokens == 75
+        assert response.usage.total_tokens == 85
         assert response.usage.reasoning_tokens == (thinking_tokens or 0)
         assert response.usage.cached_tokens == 7
         assert response.usage.cache_write_tokens == 3
@@ -1110,8 +1110,8 @@ class TestAnthropicMessagesAdapter:
         assert metadata.usage.output_tokens_details.reasoning_tokens == (
             thinking_tokens or 0
         )
-        assert metadata.usage.total_tokens == 75
-        assert metadata.cost.total_cost == pytest.approx((27 * 5 + 48 * 25) / 1e6)
+        assert metadata.usage.total_tokens == 85
+        assert metadata.cost.total_cost == pytest.approx((37 * 5 + 48 * 25) / 1e6)
 
     def test_invokes_messages_create_and_returns_normalized_response(self):
         client = _FakeAnthropicClient(
@@ -1141,9 +1141,9 @@ class TestAnthropicMessagesAdapter:
         ]
         assert response.output_text == "RESET"
         assert response.reasoning_text is None
-        assert response.usage.input_tokens == 123
+        assert response.usage.input_tokens == 133
         assert response.usage.output_tokens == 45
-        assert response.usage.total_tokens == 168
+        assert response.usage.total_tokens == 178
         assert response.usage.cached_tokens == 7
         assert response.usage.cache_write_tokens == 3
 
@@ -1190,9 +1190,9 @@ class TestAnthropicMessagesAdapter:
         ]
         assert response.output_text == "MOVE_LEFT"
         assert response.reasoning_text is None
-        assert response.usage.input_tokens == 123
+        assert response.usage.input_tokens == 133
         assert response.usage.output_tokens == 45
-        assert response.usage.total_tokens == 168
+        assert response.usage.total_tokens == 178
         assert response.usage.cached_tokens == 7
         assert response.usage.cache_write_tokens == 3
 
@@ -1258,9 +1258,9 @@ class TestAnthropicMessagesAdapter:
         )
 
         assert response.output_text == "ACTION1"
-        assert response.usage.input_tokens == 50
+        assert response.usage.input_tokens == 60
         assert response.usage.output_tokens == 12
-        assert response.usage.total_tokens == 62
+        assert response.usage.total_tokens == 72
         assert response.usage.cached_tokens == 6
         assert response.usage.cache_write_tokens == 4
 
@@ -1307,9 +1307,9 @@ class TestAnthropicMessagesAdapter:
         )
 
         assert response.output_text == "ACTION1"
-        assert response.usage.input_tokens == 101
+        assert response.usage.input_tokens == 113
         assert response.usage.output_tokens == 13
-        assert response.usage.total_tokens == 114
+        assert response.usage.total_tokens == 126
         assert response.usage.cached_tokens == 7
         assert response.usage.cache_write_tokens == 5
 
