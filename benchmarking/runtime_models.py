@@ -237,7 +237,14 @@ def _normalize_anthropic_messages_usage(usage: Any) -> dict[str, Any]:
     if not usage:
         return {}
 
-    input_tokens = _value_from_response_object(usage, "input_tokens", 0) or 0
+    uncached_input_tokens = _value_from_response_object(usage, "input_tokens", 0) or 0
+    cached_tokens = (
+        _value_from_response_object(usage, "cache_read_input_tokens", 0) or 0
+    )
+    cache_write_tokens = (
+        _value_from_response_object(usage, "cache_creation_input_tokens", 0) or 0
+    )
+    input_tokens = uncached_input_tokens + cached_tokens + cache_write_tokens
     output_tokens = _value_from_response_object(usage, "output_tokens", 0) or 0
     output_tokens_details = _value_from_response_object(
         usage,
@@ -251,12 +258,8 @@ def _normalize_anthropic_messages_usage(usage: Any) -> dict[str, Any]:
             _value_from_response_object(output_tokens_details, "thinking_tokens", 0)
             or 0
         ),
-        "cached_tokens": (
-            _value_from_response_object(usage, "cache_read_input_tokens", 0) or 0
-        ),
-        "cache_write_tokens": (
-            _value_from_response_object(usage, "cache_creation_input_tokens", 0) or 0
-        ),
+        "cached_tokens": cached_tokens,
+        "cache_write_tokens": cache_write_tokens,
     }
 
 
