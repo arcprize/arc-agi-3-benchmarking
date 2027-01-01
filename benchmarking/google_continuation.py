@@ -194,23 +194,25 @@ def stream_with_continuation(
                 saw_chunk = True
                 if chunk.usage_metadata is not None:
                     counts = chunk.usage_metadata
-                    hop_usage_metadata = counts.model_dump(
+                    metadata = counts.model_dump(
                         mode="json", by_alias=True, exclude_none=True
                     )
-                    prompt = counts.prompt_token_count or 0
-                    output = counts.candidates_token_count or 0
-                    thoughts = counts.thoughts_token_count or 0
-                    hop_usage = NormalizedUsage(
-                        input_tokens=prompt,
-                        output_tokens=output + thoughts,
-                        reasoning_tokens=thoughts,
-                        total_tokens=(
-                            counts.total_token_count
-                            if counts.total_token_count is not None
-                            else prompt + output + thoughts
-                        ),
-                        cached_tokens=counts.cached_content_token_count or 0,
-                    )
+                    if metadata:
+                        hop_usage_metadata = metadata
+                        prompt = counts.prompt_token_count or 0
+                        output = counts.candidates_token_count or 0
+                        thoughts = counts.thoughts_token_count or 0
+                        hop_usage = NormalizedUsage(
+                            input_tokens=prompt,
+                            output_tokens=output + thoughts,
+                            reasoning_tokens=thoughts,
+                            total_tokens=(
+                                counts.total_token_count
+                                if counts.total_token_count is not None
+                                else prompt + output + thoughts
+                            ),
+                            cached_tokens=counts.cached_content_token_count or 0,
+                        )
                 if not chunk.candidates:
                     continue
                 candidate = chunk.candidates[0]
@@ -273,6 +275,21 @@ def stream_with_continuation(
         # has no new checkpoint, retry from the token it was requested with.
         checkpoint_cutoff = reason is None and bool(token or config.continuation_token)
         if stream_error is not None or checkpoint_cutoff:
+            if saw_chunk and not hop_usage_metadata:
+                raise InvalidProviderResponseError(
+                    "Interrupted Gemini stream has no usage metadata.",
+                    response={
+                        "slices": slices
+                        + [
+                            _stream_slice(
+                                hop_parts + pending_parts,
+                                reason,
+                                hop_usage_metadata,
+                            )
+                        ]
+                    },
+                    usage=usage,
+                ) from stream_error
             if (token or config.continuation_token) and (
                 not config.max_output_tokens or config.max_output_tokens <= 0
             ):
